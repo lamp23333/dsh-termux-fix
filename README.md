@@ -278,10 +278,11 @@ DSH is designed at its core for Linux desktops, and on Android it is mainly inco
 | `pkg install` reports `Unable to locate package` | Run `pkg update` or switch the mirror with `termux-change-repo`, then run it again |
 | It hangs at `npm install` | Check `~/dsh-install-logs/install-*.log`; if downloads are slow, point npm at a faster mirror |
 | `status` stays at stage 2 | Look at which items in `[3]` are MISS, re-run `patch` on its own and read the `[FAIL]` explanation |
-| The terminal panel is broken | `node-pty` was not compiled successfully; run `pkg install clang make python` and then re-run `patch` |
+| The terminal panel is broken | `node-pty` was not compiled successfully; run `pkg install clang make python`, then `bash ~/apply-dsh-patches.sh all` (or `install` followed by `patch`) |
 | Pasting an image fails with `prompt rejected (session/agent-busy)` | Item 14 did not take effect; check whether `dsh-attachment-local/lib/index.js` contains `dsh-android-sync-guard` |
 | Pasting an image fails with `Unable to persist attachment.` | Item 15 did not take effect; check whether the same file contains `dsh-android-link-guard` |
 | It reports "Termux runtime environment not found" | You ran a file-writing command outside Termux; `status` / `help` still work |
+| `node-pty` rebuild reports `EALLOWSCRIPTS` on npm 12 | Use 1.6.2 or later; it rebuilds through the `package.json` `allowScripts` field instead of passing `npm_config_allow_scripts` |
 
 ## About this project
 

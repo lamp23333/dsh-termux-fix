@@ -278,10 +278,11 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 | `pkg install` が `Unable to locate package` を出す | `pkg update` を実行するか、`termux-change-repo` でリポジトリを変更してから再実行してください |
 | `npm install` で止まる | `~/dsh-install-logs/install-*.log` を確認してください。ダウンロードが遅い場合は、より速いミラーに切り替えてください |
 | `status` がずっとステージ 2 のまま | `[3]` の中でどの項目が MISS かを確認し、`patch` を単独で再実行して `[FAIL]` の説明を読んでください |
-| ターミナルパネルが壊れた | `node-pty` のコンパイルに失敗しています。`pkg install clang make python` を実行してから `patch` を再実行してください |
+| ターミナルパネルが壊れた | `node-pty` のコンパイルに失敗しています。`pkg install clang make python` を実行してから `bash ~/apply-dsh-patches.sh all`（または `install` 後に `patch`）を実行してください |
 | 画像を貼ると `prompt rejected (session/agent-busy)` が出る | 14 番目の項目が効いていません。`dsh-attachment-local/lib/index.js` に `dsh-android-sync-guard` があるか確認してください |
 | 画像を貼ると `Unable to persist attachment.` が出る | 15 番目の項目が効いていません。同じファイルに `dsh-android-link-guard` があるか確認してください |
 | 「Termux 実行環境が見つかりません」と出る | Termux 以外の場所でファイル書き込み系のコマンドを実行しています。`status` / `help` は引き続き使用できます |
+| npm 12 で `node-pty` の再構築時に `EALLOWSCRIPTS` | 1.6.2 以降を使用してください。`package.json` の `allowScripts` 経由で再構築し、`npm_config_allow_scripts` は渡しません |
 
 ## 本プロジェクトについて
 

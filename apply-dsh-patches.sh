@@ -1256,12 +1256,14 @@ phase2() {
   if [ -d "$DSH_NM/node-pty" ]; then
     info "重建 node-pty（源码编译，1~5 分钟，勿中断）"
     # npm 12+ 默认拦截依赖的 install 脚本；node-pty 靠它调 node-gyp，必须显式放行。
-    # 先用环境变量放行（不改用户配置），失败再用官方 approve 写进包的 allowScripts。
+    # 注意：npm 12 的 --allow-scripts / npm_config_allow_scripts 不能用于
+    # project-scoped rebuild，会直接 EALLOWSCRIPTS；要写进 package.json 的
+    # allowScripts，并用临时空 userconfig 绕开 .npmrc 里的同名配置。
     NPM_MAJOR="$(npm -v 2>/dev/null | cut -d. -f1)"
     _pty_ok()   { ( cd "$DSH_ROOT" && node -e "const p=require('node-pty'); if(typeof p.spawn!=='function') process.exit(1)" ) >/dev/null 2>&1; }
     _pty_build() {
       if [ "${NPM_MAJOR:-0}" -ge 12 ] 2>/dev/null; then
-        ( cd "$DSH_ROOT" && env npm_config_allow_scripts="node-pty" npm_config_build_from_source=true npm rebuild node-pty --foreground-scripts ) 2>&1 | tee -a "$LOG_FILE"
+        ( cd "$DSH_ROOT" && env npm_config_userconfig=/dev/null npm_config_build_from_source=true npm rebuild node-pty --foreground-scripts ) 2>&1 | tee -a "$LOG_FILE"
       else
         ( cd "$DSH_ROOT" && npm_config_build_from_source=true npm rebuild node-pty --foreground-scripts ) 2>&1 | tee -a "$LOG_FILE"
       fi
@@ -1272,12 +1274,15 @@ phase2() {
     elif [ "${NPM_MAJOR:-0}" -ge 12 ] 2>/dev/null; then
       info "npm $NPM_MAJOR 拦截了 install 脚本，显式批准 node-pty 后重试"
       ( cd "$DSH_ROOT" && npm install-scripts approve node-pty --no-allow-scripts-pin ) >>"$LOG_FILE" 2>&1 || true
+      # approve 可能把 allow-scripts 写进 ~/.npmrc；该键在 project-scoped rebuild
+      # 会被 npm 拒绝，删掉它，只保留 package.json 的 allowScripts。
+      [ -f "$HOME_DIR/.npmrc" ] && sed -i '/^allow-scripts=node-pty$/d' "$HOME_DIR/.npmrc" 2>/dev/null || true
       _pty_build
       if _pty_ok; then
         ok "node-pty: OK（已放行 install 脚本）"
       else
         warn "node-pty 仍不可用 —— 常见原因：clang/make 缺失、~/.gyp/include.gypi 被覆盖、python3 找不到"
-        info "手动复查：cd $DSH_ROOT && npm_config_allow_scripts=node-pty npm_config_build_from_source=true npm rebuild node-pty"
+        info "手动复查：cd $DSH_ROOT && npm_config_userconfig=/dev/null npm_config_build_from_source=true npm rebuild node-pty"
       fi
     else
       warn "node-pty 仍不可用 —— 常见原因：clang/make 缺失、~/.gyp/include.gypi 被覆盖、python3 找不到"

@@ -278,10 +278,11 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 | `pkg install` 报 `Unable to locate package` | `pkg update` 或 `termux-change-repo` 换源后重跑 |
 | 卡在 `npm install` | 看 `~/dsh-install-logs/install-*.log`；国内建议 `registry=https://registry.npmmirror.com` |
 | `status` 一直是阶段 2 | 看 `[3]` 里哪几项 MISS，单独重跑 `patch` 并读 `[FAIL]` 说明 |
-| 终端面板坏了 | `node-pty` 没编译成功，`pkg install clang make python` 后重跑 `patch` |
+| 终端面板坏了 | `node-pty` 没编译成功；先 `pkg install clang make python`，再执行 `bash ~/apply-dsh-patches.sh all`（或 `install` 后再跑 `patch`） |
 | 贴图报 `prompt rejected (session/agent-busy)` | 第 14 项没生效，检查 `dsh-attachment-local/lib/index.js` 里是否有 `dsh-android-sync-guard` |
 | 贴图报 `Unable to persist attachment.` | 第 15 项没生效，检查同一文件里是否有 `dsh-android-link-guard` |
 | 报「找不到 Termux 运行环境」 | 你在非 Termux 里跑了写文件类命令；`status` / `help` 仍然可用 |
+| npm 12 下 `node-pty` 重建报 `EALLOWSCRIPTS` | 使用 1.6.2 及以上脚本；它会通过 `package.json` 的 `allowScripts` 重建，不再传 `npm_config_allow_scripts` |
 
 ## 关于本项目
 
