@@ -22,7 +22,7 @@
 #   8. dsh-subprocess-local         —— terminal inspection 的 android 兼容（动态 sed）
 #   9. dsh-terminal-bash            —— shellPath 默认值 /bin/bash → PREFIX（动态 sed）
 #  10. sharp WASM                   —— @img/sharp-wasm32 + @emnapi（attachment-local）
-#  11. dsh-client-connection        —— SameSite Strict → Lax（自动开浏览器可认证）
+#  11. auth-token                   —— SameSite Strict → Lax（自动开浏览器可认证）
 #  12. node-addon-require-builtin   —— Android 无原生 binding，改用 --expose-internals 的 JS 实现
 #  13. node-addon-system            —— flock 的 android-arm64（本地编译 system.node + 放开平台守卫）
 #  14. dsh-attachment-local         —— Android 附件目录 fsync 权限容错（贴图发不出去）
@@ -103,6 +103,31 @@ _tb_ok() {
        'DEFAULT_BASH_SHELL = "/bin/bash"|default\("/bin/bash"\)' "$d" 2>/dev/null
 }
 
+# SameSite 探针：0.2.x 在 dsh-client-connection，0.3+ 搬到
+# dsh-host-authentication-token；两处任一出现 Lax 即视为已生效。
+_cc_ok() {
+  local d
+  for d in \
+    "$DSH_NM/@deepseek-ai/dsh-client-connection/lib" \
+    "$DSH_NM/@deepseek-ai/dsh-host-authentication-token/lib"; do
+    [ -d "$d" ] || continue
+    grep -rqF --exclude='*.bak' "SameSite=Lax" "$d" 2>/dev/null && return 0
+  done
+  return 1
+}
+# Node 版本探针：读取 dsh 自己的 engines.node，用随包的 semver 校验。
+# 读不到 engines 或 semver 时放行，避免误伤旧版本。
+_node_engines_ok() {
+  local root="$1" range
+  [ -f "$root/package.json" ] || return 0
+  range="$(node -p "require('$root/package.json').engines?.node || ''" 2>/dev/null)"
+  [ -n "$range" ] || return 0
+  ( cd "$root" && node -e '
+    let s
+    try { s = require("semver") } catch { process.exit(0) }
+    process.exit(s.satisfies(process.version, process.argv[1]) ? 0 : 1)
+  ' "$range" ) >/dev/null 2>&1
+}
 # ---- 补丁文件备份（集中式）---------------------------------------------------
 # 打补丁会改动 dsh 包内文件与几个家目录文件。改动前的原件统一备份到
 #   ~/dsh-patch-backups/<时间戳>/<类别>/<相对路径>
@@ -576,7 +601,7 @@ patch_scan() {
   _pc "cordis.patch.yml（runnerCommand）"              grep -q runnerCommand "$DSH_DATA/profiles/web/cordis.patch.yml"
   _pc "subprocess-local（android 终端检查）"           grep -rqE 'platform === .android.' "$DSH_NM/@deepseek-ai/dsh-subprocess-local/lib"
   _pc "terminal-bash（shellPath 指向 Termux bash）"    _tb_ok
-  _pc "client-connection（SameSite=Lax）"              grep -rq "SameSite=Lax" "$DSH_NM/@deepseek-ai/dsh-client-connection/lib"
+  _pc "auth-token（SameSite=Lax）"                   _cc_ok
   _pc "require-builtin（JS 实现）"                     grep -rq "js-expose-internals" "$DSH_NM/node-addon-require-builtin"
   _pc "attachment-local（附件 fsync 权限容错）"        grep -rq "dsh-android-sync-guard" "$DSH_NM/@deepseek-ai/dsh-attachment-local/lib"
   _pc "attachment-local（硬链接退回复制）"              grep -rq "dsh-android-link-guard" "$DSH_NM/@deepseek-ai/dsh-attachment-local/lib"
@@ -1242,6 +1267,12 @@ phase2() {
     npm install -g "$SPEC" --ignore-scripts 2>&1 | tee "$LOG_FILE"
     RC=${PIPESTATUS[0]}
   fi
+  if [ "$RC" -ne 0 ] && [ "$REG" != "https://registry.npmjs.org" ]; then
+    echo "  -------------------------------------"
+    warn "当前 registry 可能未同步该版本全部依赖，改用官方 registry 重试"
+    npm install -g "$SPEC" --ignore-scripts --registry=https://registry.npmjs.org 2>&1 | tee -a "$LOG_FILE"
+    RC=${PIPESTATUS[0]}
+  fi
   echo "  -------------------------------------"
 
   [ "$RC" -eq 0 ] || die "npm install 失败（exit $RC），完整日志：$LOG_FILE"
@@ -1301,15 +1332,17 @@ phase2() {
   fi
 
   # ---- 2.7 冒烟测试 ----
-  if [ -x "$PREFIX_DIR/bin/dsh" ]; then
-    V="$("$PREFIX_DIR/bin/dsh" --version 2>&1 | tr -d '\r')"
+  # 不走 $PREFIX/bin/dsh：npm 生成的 shebang 是 /usr/bin/env node，Termux 没有
+  # /usr/bin/env；直接调包的 lib/bin.js 验版本更可靠。
+  if [ -f "$DSH_ROOT/lib/bin.js" ]; then
+    V="$(node "$DSH_ROOT/lib/bin.js" --version 2>&1 | tr -d '\r')"
     echo "         dsh --version → $V"
     case "$V" in
       *"$VER"*) ok "版本与目标一致" ;;
       *)        warn "版本字符串与目标 $VER 不完全一致，请核对" ;;
     esac
   else
-    warn "未生成 $PREFIX_DIR/bin/dsh"
+    warn "未找到 $DSH_ROOT/lib/bin.js"
   fi
 
   if [ -d "$DSH_NM/sharp" ]; then
@@ -1432,6 +1465,16 @@ if [ -z "$_dl_ver" ]; then
   fi
 else
   echo " DeepSeek Harness：$_dl_ver"
+  EN_NODE="$(node -p "require('$DSH_ROOT/package.json').engines?.node || ''" 2>/dev/null)"
+  if [ -n "$EN_NODE" ]; then
+    if _node_engines_ok "$DSH_ROOT"; then
+      ok "Node 版本满足 dsh engines.node（$EN_NODE）"
+    elif _dry; then
+      warn "（模拟）当前 Node 不满足 dsh engines.node（$EN_NODE）"
+    else
+      die "当前 Node $(node -v 2>/dev/null) 不满足 dsh engines.node（$EN_NODE）"
+    fi
+  fi
 fi
 echo ""
 
@@ -1748,27 +1791,32 @@ else
 fi
 
 # ---------- 11. SameSite Strict → Lax（外部 intent 打开浏览器时携带 cookie） ----------
-# 认证逻辑在 0.1.2 搬到了 browser-auth.ts，但会被打包进 lib/index.js；这里依然动态定位，
-# 以防未来再次拆包。
-log "11/15 补丁 dsh-client-connection (SameSite Strict→Lax)"
-CC_ROOT="$DSH_NM/@deepseek-ai/dsh-client-connection"
-if [ ! -d "$CC_ROOT" ]; then
-  skip "dsh-client-connection 未安装（跳过）"
-elif _dry || grep -rqF --exclude='*.bak' "SameSite=Lax" "$CC_ROOT/lib" 2>/dev/null; then
-  ok "dsh-client-connection 已打补丁（跳过）"
+# 0.2.x 的 cookie 在 dsh-client-connection；0.3+ 搬到 dsh-host-authentication-token。
+# 两处都扫，避免升级后因为包拆分而漏补丁。
+log "11/15 补丁 auth-token (SameSite Strict→Lax)"
+CC_DIRS=()
+for d in \
+  "$DSH_NM/@deepseek-ai/dsh-client-connection/lib" \
+  "$DSH_NM/@deepseek-ai/dsh-host-authentication-token/lib"; do
+  [ -d "$d" ] && CC_DIRS+=("$d")
+done
+if [ "${#CC_DIRS[@]}" -eq 0 ]; then
+  skip "dsh-client-connection / dsh-host-authentication-token 未安装（跳过）"
+elif _dry || _cc_ok; then
+  ok "auth-token 已打补丁（跳过）"
 else
-  cc_files=$(grep -rlF --exclude='*.bak' "SameSite=Strict" "$CC_ROOT/lib" 2>/dev/null)
+  cc_files=$(grep -rlF --exclude='*.bak' "SameSite=Strict" "${CC_DIRS[@]}" 2>/dev/null)
   if [ -z "$cc_files" ]; then
-    fail "未找到 SameSite=Strict——dsh 版本可能已变，请人工检查 $CC_ROOT/lib"
+    fail "未找到 SameSite=Strict——dsh 版本可能已变，请人工检查 ${CC_DIRS[*]}"
   else
     for f in $cc_files; do
       bk_save "$f" 11
       d_sed 's/SameSite=Strict/SameSite=Lax/' "$f"
     done
-    if _dry || grep -rqF --exclude='*.bak' "SameSite=Lax" "$CC_ROOT/lib" 2>/dev/null; then
-      ok "dsh-client-connection 已打补丁"
+    if _dry || _cc_ok; then
+      ok "auth-token 已打补丁"
     else
-      fail "sed 未生效，请人工检查 $CC_ROOT/lib"
+      fail "sed 未生效，请人工检查 ${CC_DIRS[*]}"
     fi
   fi
 fi
@@ -2104,7 +2152,12 @@ check "~/bin/bwrap-proot (可执行)"     test -x "$HOME_DIR/bin/bwrap-proot"
 check "cordis.patch.yml (runnerCommand)" grep -q "runnerCommand" "$PATCH_YML"
 check_pkg "subprocess-local (android)"    "$DSH_NM/@deepseek-ai/dsh-subprocess-local" 'platform === .android.'
 check_pkg_cmd "terminal-bash (shellPath)" "$DSH_NM/@deepseek-ai/dsh-terminal-bash"      _tb_ok
-check_pkg "client-connection (SameSite)"  "$DSH_NM/@deepseek-ai/dsh-client-connection"  "SameSite=Lax"
+if [ -d "$DSH_NM/@deepseek-ai/dsh-client-connection" ] || [ -d "$DSH_NM/@deepseek-ai/dsh-host-authentication-token" ]; then
+  check "auth-token (SameSite)" _cc_ok
+else
+  TOTAL=$((TOTAL-1))
+  skip "auth-token (SameSite)（包未安装）"
+fi
 check_pkg "require-builtin (JS fallback)"  "$DSH_NM/node-addon-require-builtin"  "js-expose-internals"
 check_pkg "attachment-local (android fsync)" "$DSH_NM/@deepseek-ai/dsh-attachment-local" "dsh-android-sync-guard"
 check_pkg "attachment-local (android hardlink)" "$DSH_NM/@deepseek-ai/dsh-attachment-local" "dsh-android-link-guard"

@@ -37,6 +37,7 @@
 
 - Android 手機 + [Termux](https://termux.dev/)。
 - 裝置可用空間建議預留 1.5 GB 以上（`node-pty` 與 `flock` 需在本機編譯；空間不足僅會警告，不會中止）。
+- Node.js 版本需符合 dsh 的 `engines.node`；0.3.0 系列要求 `^24.22.3 || >=26.13.1`，腳本會在套用修補程式前檢查。
 - 若 `pkg install` 緩慢或失敗，可使用 `termux-change-repo` 更換為較近的鏡像站。
 - 首次安裝需連上網路（npm registry）。若下載緩慢，可用 `npm config set registry <鏡像網址>` 指定較快的鏡像站，再以 `npm config get registry` 確認是否設定成功。
 
@@ -234,7 +235,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 8 | `dsh-subprocess-local`（動態定位） | 終端機檢查失敗（平台偵測不接受 Android） |
 | 9 | `dsh-terminal-bash`（動態定位） | PTY 啟動失敗（shellPath 預設 `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp 無 android-arm64 原生二進位檔，啟動時回報載入失敗（attachment-local） |
-| 11 | `dsh-client-connection`（動態定位） | `dsh web` 自動開啟瀏覽器後停在 authentication required 步驟 |
+| 11 | `auth-token`（動態定位） | `dsh web` 自動開啟瀏覽器後停在 authentication required 步驟 |
 | 12 | `node-addon-require-builtin`（JS 備援方案） | 官方未提供 android-arm64 原生建置產物，dsh 啟動報 `No usable native binding found` |
 | 13 | `@deepseek-ai/node-addon-system`（本機編譯） | `flock` 無 android-arm64 預先編譯的產物，Agent 每一輪都會回報 `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local`（動態定位） | 附件目錄的 fsync 超出權限範圍，一貼圖就會出現 `prompt rejected (session/agent-busy)` |
@@ -266,7 +267,7 @@ DSH 底層為 Linux 桌面設計，在 Android 上主要有六類水土不服：
 2. **沙箱**：官方 bwrap/Landlock 後端依賴 Linux 核心能力，Android 核心不提供，腳本用 proot 做路徑級替代（`runnerCommand` 注入）。
 3. **路徑**：`/bin/bash`、`/tmp` 等 Linux 標準路徑在 Termux 不存在，腳本統一改到 `$PREFIX` 真實路徑；多使用者或非預設安裝位置下 `$PREFIX` 並不等於 `/data/data/com.termux/files/usr`，所以腳本先驗證 `PREFIX` / `HOME` 再採用，驗證不過才回退預設值。
 4. **原生依賴**：sharp 在 android-arm64 沒有官方預編譯二進位檔，腳本改用同版本的 WASM 版本代替。
-5. **瀏覽器認證**：`dsh web` 自動開啟瀏覽器時，`SameSite=Strict` 的 cookie 不被外部應用程式導覽攜帶，腳本改為 `Lax`。
+5. **瀏覽器認證**：`dsh web` 自動開啟瀏覽器時，`SameSite=Strict` 的 cookie 不被外部應用程式導覽攜帶，腳本改為 `Lax`（0.2.x 在 `dsh-client-connection`，0.3+ 在 `dsh-host-authentication-token`，兩處都會檢查）。
 6. **原生擴充**：dsh 部分能力依賴 Node 原生 addon，官方只發布桌面平台預編譯產物。腳本按「能否本機編譯」分兩條路：
     - **可編譯的**（如 `node-addon-system` 的 `flock`，套件內自帶 `src/flock.c`）：用 `clang` 直接編譯成 `system.node`，放入自建的 android-arm64 平台套件並繞過平台檢查——保留真正的原生語意，核心級檔案鎖可用。
     - **不可編譯的**（如 `node-addon-require-builtin`，原始碼未公開）：用 `--expose-internals` + 純 JS 實作替代（取得的是同一組 Node 內部模組實例）。

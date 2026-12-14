@@ -37,6 +37,7 @@
 
 - Android 手机 + [Termux](https://termux.dev/)。
 - 设备可用空间建议预留 1.5 GB 以上（`node-pty` 与 `flock` 要现场编译；空间不足只警告，不会中止）。
+- Node.js 版本需满足 dsh 的 `engines.node`；0.3.0 系列要求 `^24.22.3 || >=26.13.1`，脚本会在打补丁前校验。
 - 可能需要使用 `termux-change-repo` 更换国内源。
 - 首次安装需联网（npm registry），可能需要使用 `npm config set registry https://registry.npmmirror.com` 更换 npm 国内源，可以使用 `npm config get registry` 验证是否更改成功。
 
@@ -234,7 +235,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 8 | `dsh-subprocess-local`（动态定位） | 终端检查崩溃（平台检测拒绝 Android） |
 | 9 | `dsh-terminal-bash`（动态定位） | PTY 启动失败（shellPath 默认 `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp 无 android-arm64 原生二进制，启动报加载失败（attachment-local） |
-| 11 | `dsh-client-connection`（动态定位） | `dsh web` 自动打开浏览器后停在 authentication required |
+| 11 | `auth-token`（动态定位） | `dsh web` 自动打开浏览器后停在 authentication required |
 | 12 | `node-addon-require-builtin`（JS 兜底） | 官方无 android-arm64 原生产物，dsh 启动报 `No usable native binding found` |
 | 13 | `@deepseek-ai/node-addon-system`（本地编译） | `flock` 无 android-arm64 预编译产物，Agent 每轮运行报 `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local`（动态定位） | 附件目录 fsync 越权，一贴图就报 `prompt rejected (session/agent-busy)` |
@@ -266,7 +267,7 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 2. **沙箱**：官方 bwrap/Landlock 后端依赖 Linux 内核能力，Android 内核不提供，脚本用 proot 做路径级替代（`runnerCommand` 注入）。
 3. **路径**：`/bin/bash`、`/tmp` 等 Linux 标准路径在 Termux 不存在，脚本统一改到 `$PREFIX` 真实路径；多用户或非默认安装位置下 `$PREFIX` 并不等于 `/data/data/com.termux/files/usr`，所以脚本先校验 `PREFIX` / `HOME` 再采用，校验不过才回退默认值。
 4. **原生依赖**：sharp 在 android-arm64 没有官方预编译二进制，脚本改用同版本 WASM 版替代。
-5. **浏览器认证**：`dsh web` 自动打开浏览器时，`SameSite=Strict` 的 cookie 不被外部应用导航携带，脚本改为 `Lax`。
+5. **浏览器认证**：`dsh web` 自动打开浏览器时，`SameSite=Strict` 的 cookie 不被外部应用导航携带，脚本改为 `Lax`（0.2.x 在 `dsh-client-connection`，0.3+ 在 `dsh-host-authentication-token`，两处都会检查）。
 6. **原生扩展**：dsh 部分能力依赖 Node 原生 addon，官方只发布桌面平台预编译产物。脚本按「能否本地编译」分两条路：
     - **可编译的**（如 `node-addon-system` 的 `flock`，包内自带 `src/flock.c`）：用 `clang` 现场编译成 `system.node`，放入自建的 android-arm64 平台包并放开平台守卫——保留真原生语义，内核级文件锁可用。
     - **不可编译的**（如 `node-addon-require-builtin`，源码未公开）：用 `--expose-internals` + 纯 JS 实现替代（拿到的是同一批 Node 内部模块实例）。

@@ -37,6 +37,7 @@ Deploying DeepSeek Harness with Termux on an Android device runs into a whole se
 
 - An Android phone + [Termux](https://termux.dev/).
 - 1.5 GB or more of free space is recommended on the device (`node-pty` and `flock` have to be built on the device; if space runs short it only warns, it does not abort).
+- Node.js must satisfy the dsh `engines.node` range; the 0.3.0 line requires `^24.22.3 || >=26.13.1`, and the script checks it before patching.
 - If `pkg install` is slow or fails, you can switch to a closer mirror with `termux-change-repo`.
 - The first installation requires network access (npm registry). If it is slow, you can point npm at a faster mirror with `npm config set registry <mirror-url>`, and check the result with `npm config get registry`.
 
@@ -234,7 +235,7 @@ With no arguments, it prints the usage instructions (`help`).
 | 8 | `dsh-subprocess-local` (located dynamically) | The terminal check crashes (platform detection rejects Android) |
 | 9 | `dsh-terminal-bash` (located dynamically) | PTY fails to start (shellPath defaults to `/bin/bash`) |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp has no android-arm64 native binary, so startup reports a load failure (attachment-local) |
-| 11 | `dsh-client-connection` (located dynamically) | After `dsh web` auto-opens the browser, it gets stuck at the "authentication required" step |
+| 11 | `auth-token` (located dynamically) | After `dsh web` auto-opens the browser, it gets stuck at the "authentication required" step |
 | 12 | `node-addon-require-builtin` (JS fallback) | There is no official android-arm64 native artifact, so dsh fails at startup with `No usable native binding found` |
 | 13 | `@deepseek-ai/node-addon-system` (compiled locally) | `flock` has no prebuilt android-arm64 artifact, so every agent turn fails with `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local` (located dynamically) | The fsync on the attachment directory goes beyond the permitted scope, so pasting an image immediately fails with `prompt rejected (session/agent-busy)` |
@@ -266,7 +267,7 @@ DSH is designed at its core for Linux desktops, and on Android it is mainly inco
 2. **Sandbox**: the official bwrap/Landlock backends depend on Linux kernel capabilities that the Android kernel does not provide; the script uses proot as a path-level substitute (injected via `runnerCommand`).
 3. **Paths**: standard Linux paths such as `/bin/bash` and `/tmp` do not exist in Termux, so the script rewrites them all to the real paths under `$PREFIX`; under multi-user setups or non-default install locations `$PREFIX` is not equal to `/data/data/com.termux/files/usr`, so the script validates `PREFIX` / `HOME` before adopting them and only falls back to the default values if validation fails.
 4. **Native dependencies**: sharp has no official prebuilt binary for android-arm64, so the script substitutes the WASM build of the same version.
-5. **Browser authentication**: when `dsh web` auto-opens the browser, cookies with `SameSite=Strict` are not carried along by navigation from an external app, so the script changes it to `Lax`.
+5. **Browser authentication**: when `dsh web` auto-opens the browser, cookies with `SameSite=Strict` are not carried along by navigation from an external app, so the script changes it to `Lax` (0.2.x keeps it in `dsh-client-connection`, 0.3+ in `dsh-host-authentication-token`; the script checks both).
 6. **Native extensions**: some dsh capabilities depend on Node native addons, and the official project only publishes prebuilt artifacts for desktop platforms. The script takes two routes depending on "whether it can be compiled locally":
     - **Compilable ones** (such as `flock` in `node-addon-system`, whose package ships its own `src/flock.c`): build it locally with `clang` into `system.node`, put it into a self-built android-arm64 platform package and bypass the platform check — genuine native semantics are preserved and kernel-level file locking is available.
     - **Non-compilable ones** (such as `node-addon-require-builtin`, whose source code is not public): replace it with `--expose-internals` + a pure JS implementation (you get instances of the same Node internal modules).

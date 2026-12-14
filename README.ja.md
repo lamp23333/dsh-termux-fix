@@ -37,6 +37,7 @@ Android 端末で Termux を使って DeepSeek Harness をデプロイすると�
 
 - Android 端末 + [Termux](https://termux.dev/)
 - 端末の空き容量は 1.5 GB 以上を確保することを推奨します（`node-pty` と `flock` はその場でコンパイルします。不足している場合は警告のみで、中止はしません）。
+- Node.js は dsh の `engines.node` を満たす必要があります。0.3.0 系は `^24.22.3 || >=26.13.1` を要求し、スクリプトはパッチ適用前に確認します。
 - `pkg install` が遅い、または失敗する場合は、`termux-change-repo` でより近いミラーに切り替えられます。
 - 初回インストールにはネットワーク接続（npm registry）が必要です。ダウンロードが遅い場合は `npm config set registry <ミラーURL>` でより速いミラーに切り替えることができます。設定が反映されたかは `npm config get registry` で確認できます。
 
@@ -234,7 +235,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 8 | `dsh-subprocess-local`（動的検出） | ターミナルチェックがクラッシュする（プラットフォーム判定で Android が拒否される） |
 | 9 | `dsh-terminal-bash`（動的検出） | PTY の起動に失敗する（shellPath のデフォルトが `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp には android-arm64 用のネイティブバイナリがなく、起動時に読み込み失敗を報告する（attachment-local） |
-| 11 | `dsh-client-connection`（動的検出） | `dsh web` がブラウザを自動で開いた後、authentication required で止まる |
+| 11 | `auth-token`（動的検出） | `dsh web` がブラウザを自動で開いた後、authentication required で止まる |
 | 12 | `node-addon-require-builtin`（JS フォールバック） | 公式に android-arm64 のネイティブ成果物がなく、dsh の起動時に `No usable native binding found` が出る |
 | 13 | `@deepseek-ai/node-addon-system`（ローカルコンパイル） | `flock` に android-arm64 のプリビルド成果物がなく、Agent がターンごとに `flock is not supported on android-arm64` を報告する |
 | 14 | `dsh-attachment-local`（動的検出） | 添付ディレクトリの fsync が権限の範囲を超えてしまい、画像を貼っただけで `prompt rejected (session/agent-busy)` が出る |
@@ -266,7 +267,7 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 2. **サンドボックス**：公式の bwrap/Landlock バックエンドは Linux カーネルの機能に依存していますが、Android カーネルはそれを提供しません。スクリプトは proot でパスレベルの代替を行います（`runnerCommand` インジェクション）。
 3. **パス**：`/bin/bash` や `/tmp` などの Linux 標準パスは Termux には存在しないため、スクリプトは一律に `$PREFIX` 下の実際のパスに変更します。マルチユーザー環境やデフォルト以外のインストール位置では `$PREFIX` は `/data/data/com.termux/files/usr` と等しくないため、スクリプトは `PREFIX` / `HOME` を検証してから採用し、検証に通らない場合のみデフォルト値にフォールバックします。
 4. **ネイティブ依存**：sharp には android-arm64 向けの公式プリビルドバイナリがないため、スクリプトは同バージョンの WASM 版で代替します。
-5. **ブラウザ認証**：`dsh web` がブラウザを自動で開くとき、`SameSite=Strict` の cookie は外部アプリからのナビゲーションでは送られないため、スクリプトは `Lax` に変更します。
+5. **ブラウザ認証**：`dsh web` がブラウザを自動で開くとき、`SameSite=Strict` の cookie は外部アプリからのナビゲーションでは送られないため、スクリプトは `Lax` に変更します（0.2.x は `dsh-client-connection`、0.3+ は `dsh-host-authentication-token` にあり、両方を確認します）。
 6. **ネイティブ拡張**：dsh の一部機能は Node のネイティブアドオンに依存しており、公式はデスクトッププラットフォーム向けのプリビルド成果物しか公開していません。スクリプトは「ローカルでコンパイルできるか」で 2 つの道筋に分けます：
     - **コンパイルできるもの**（例：`node-addon-system` の `flock`。パッケージに `src/flock.c` が同梱）：`clang` でその場で `system.node` にコンパイルし、自作の android-arm64 プラットフォームパッケージに入れてプラットフォームガードを外します——本来のネイティブなセマンティクスが保たれ、カーネルレベルのファイルロックが利用できます。
     - **コンパイルできないもの**（例：`node-addon-require-builtin`。ソースコードは非公開）：`--expose-internals` + 純粋な JS 実装で代替します（得られるのは同一の Node 内部モジュールのインスタンスです）。
