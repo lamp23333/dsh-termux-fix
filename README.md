@@ -240,9 +240,10 @@ With no arguments, it prints the usage instructions (`help`).
 | 13 | `@deepseek-ai/node-addon-system` (compiled locally) | `flock` has no prebuilt android-arm64 artifact, so every agent turn fails with `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local` (located dynamically) | The fsync on the attachment directory goes beyond the permitted scope, so pasting an image immediately fails with `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local` (located dynamically) | Android's f2fs does not allow hard links, so saving an attachment fails with `EACCES` from `link()` and pasting an image reports `Unable to persist attachment.` |
+| 16 | `dsh-client-connection` (located dynamically) | On Android, when `dsh web` auto-opens the browser, Chrome labels the top-level navigation `Sec-Fetch-Site: cross-site`, so signing in is blocked by a 403 `forbidden` |
 
 - Items 1 and 2 are pre-install patches, applied before DeepSeek Harness is installed. `install` writes `~/.gyp/include.gypi` and `~/.npmrc` during its environment-setup stage; without them `node-pty` will not compile and npm cannot pull packages.
-- Items 3–15 are post-install patches, applied after DeepSeek Harness is installed. Of these, items 3, 8, 9, 11, 12, 13, 14 and 15 modify files that already exist.
+- Items 3–16 are post-install patches, applied after DeepSeek Harness is installed. Of these, items 3, 8, 9, 11, 12, 13, 14, 15 and 16 modify files that already exist.
 - The originals are backed up centrally to `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/` (`lib/` is relative to the dsh packages, `home/` to the home directory, `abs/` to any other absolute path). Within a snapshot each file is kept only once, at its earliest version, and the snapshot includes `MANIFEST.txt` (time, dsh version, source path, size, sha256).
 
 ## Script features
@@ -267,7 +268,7 @@ DSH is designed at its core for Linux desktops, and on Android it is mainly inco
 2. **Sandbox**: the official bwrap/Landlock backends depend on Linux kernel capabilities that the Android kernel does not provide; the script uses proot as a path-level substitute (injected via `runnerCommand`).
 3. **Paths**: standard Linux paths such as `/bin/bash` and `/tmp` do not exist in Termux, so the script rewrites them all to the real paths under `$PREFIX`; under multi-user setups or non-default install locations `$PREFIX` is not equal to `/data/data/com.termux/files/usr`, so the script validates `PREFIX` / `HOME` before adopting them and only falls back to the default values if validation fails.
 4. **Native dependencies**: sharp has no official prebuilt binary for android-arm64, so the script substitutes the WASM build of the same version.
-5. **Browser authentication**: when `dsh web` auto-opens the browser, cookies with `SameSite=Strict` are not carried along by navigation from an external app, so the script changes it to `Lax` (0.2.x keeps it in `dsh-client-connection`, 0.3+ in `dsh-host-authentication-token`; the script checks both).
+5. **Browser authentication**: when `dsh web` auto-opens the browser, cookies with `SameSite=Strict` are not carried along by navigation from an external app, so the script changes it to `Lax` (0.2.x keeps it in `dsh-client-connection`, 0.3+ in `dsh-host-authentication-token`; the script checks both). 0.3+ also checks the request source: a top-level navigation triggered by an external Android intent is marked `cross-site` by Chrome (and stays so across the 303 redirect), so the script allows `GET` top-level navigations (`Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`), while cross-site fetch/WebSocket/RPC and other methods are still blocked.
 6. **Native extensions**: some dsh capabilities depend on Node native addons, and the official project only publishes prebuilt artifacts for desktop platforms. The script takes two routes depending on "whether it can be compiled locally":
     - **Compilable ones** (such as `flock` in `node-addon-system`, whose package ships its own `src/flock.c`): build it locally with `clang` into `system.node`, put it into a self-built android-arm64 platform package and bypass the platform check — genuine native semantics are preserved and kernel-level file locking is available.
     - **Non-compilable ones** (such as `node-addon-require-builtin`, whose source code is not public): replace it with `--expose-internals` + a pure JS implementation (you get instances of the same Node internal modules).
@@ -284,6 +285,7 @@ DSH is designed at its core for Linux desktops, and on Android it is mainly inco
 | Pasting an image fails with `Unable to persist attachment.` | Item 15 did not take effect; check whether the same file contains `dsh-android-link-guard` |
 | It reports "Termux runtime environment not found" | You ran a file-writing command outside Termux; `status` / `help` still work |
 | `node-pty` rebuild reports `EALLOWSCRIPTS` on npm 12 | Use 1.6.2 or later; it rebuilds through the `package.json` `allowScripts` field instead of passing `npm_config_allow_scripts` |
+| The browser shows `forbidden` (403) | Item 16 did not take effect; alternatively, paste the link containing `?token=` into the address bar manually |
 
 ## About this project
 

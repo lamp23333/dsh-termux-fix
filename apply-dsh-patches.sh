@@ -11,7 +11,7 @@
 # 代码拆进 lib/runner-launch-<hash>.js 这类哈希命名的 chunk（hash 每次发版都
 # 变），写死路径必然失效。sed 同时兼容单引号 / 双引号两种写法。
 #
-# 覆盖 15 项必选修复：
+# 覆盖 16 项必选修复：
 #   1. ~/.gyp/include.gypi          —— node-pty 编译的 android_ndk_path
 #   2. ~/.npmrc                     —— npm 镜像（npmmirror + foreground-scripts）
 #   3. ~/.bashrc                    —— PATH 含 ~/bin（dsh 命令可找到）
@@ -27,6 +27,7 @@
 #  13. node-addon-system            —— flock 的 android-arm64（本地编译 system.node + 放开平台守卫）
 #  14. dsh-attachment-local         —— Android 附件目录 fsync 权限容错（贴图发不出去）
 #  15. dsh-attachment-local         —— Android 禁硬链接：link 失败退回本机复制（贴图发不出去）
+#  16. dsh-client-connection        —— Android 外部 intent 顶层导航（cross-site navigate）放行
 # ============================================================================
 
 # ---- 环境定位 --------------------------------------------------------------
@@ -114,6 +115,15 @@ _cc_ok() {
     grep -rqF --exclude='*.bak' "SameSite=Lax" "$d" 2>/dev/null && return 0
   done
   return 1
+}
+# 顶层导航放行探针（0.3+）：dsh-client-connection 的 isTrustedApiRequest 里
+# 放行 cross-site 的 GET 顶层导航（Android 外部 intent 打开浏览器会带这个头）。
+_nav_ok() {
+  local d="$DSH_NM/@deepseek-ai/dsh-client-connection/lib"
+  [ -d "$d" ] || return 1
+  grep -rqF --include='*.js' --exclude='*.bak' \
+       'request.method === "GET" && header(request.headers, "sec-fetch-mode") === "navigate"' \
+       "$d" 2>/dev/null
 }
 # Node 版本探针：读取 dsh 自己的 engines.node，用随包的 semver 校验。
 # 读不到 engines 或 semver 时放行，避免误伤旧版本。
@@ -602,6 +612,7 @@ patch_scan() {
   _pc "subprocess-local（android 终端检查）"           grep -rqE 'platform === .android.' "$DSH_NM/@deepseek-ai/dsh-subprocess-local/lib"
   _pc "terminal-bash（shellPath 指向 Termux bash）"    _tb_ok
   _pc "auth-token（SameSite=Lax）"                   _cc_ok
+  _pc "client-connection（顶层导航放行）"             _nav_ok
   _pc "require-builtin（JS 实现）"                     grep -rq "js-expose-internals" "$DSH_NM/node-addon-require-builtin"
   _pc "attachment-local（附件 fsync 权限容错）"        grep -rq "dsh-android-sync-guard" "$DSH_NM/@deepseek-ai/dsh-attachment-local/lib"
   _pc "attachment-local（硬链接退回复制）"              grep -rq "dsh-android-link-guard" "$DSH_NM/@deepseek-ai/dsh-attachment-local/lib"
@@ -1479,7 +1490,7 @@ fi
 echo ""
 
 # ---------- 1. gyp：node-pty 编译的 android_ndk_path ----------
-log "1/15 写入 ~/.gyp/include.gypi (node-pty 编译修复)"
+log "1/16 写入 ~/.gyp/include.gypi (node-pty 编译修复)"
 d_mkdir "$HOME_DIR/.gyp"
 if grep -q "android_ndk_path" "$HOME_DIR/.gyp/include.gypi" 2>/dev/null; then
   ok "~/.gyp/include.gypi（已存在，跳过）"
@@ -1489,14 +1500,14 @@ else
 fi
 
 # ---------- 2. npm 镜像 ----------
-log "2/15 配置 ~/.npmrc (npmmirror 镜像)"
+log "2/16 配置 ~/.npmrc (npmmirror 镜像)"
 d_touch "$HOME_DIR/.npmrc"
 grep -q '^registry=' "$HOME_DIR/.npmrc" 2>/dev/null || d_echoapp "$HOME_DIR/.npmrc" 'registry=https://registry.npmmirror.com'
 grep -q '^foreground-scripts=' "$HOME_DIR/.npmrc" 2>/dev/null || d_echoapp "$HOME_DIR/.npmrc" 'foreground-scripts=true'
 ok "~/.npmrc"
 
 # ---------- 3. PATH ----------
-log "3/15 配置 ~/.bashrc (PATH 含 ~/bin)"
+log "3/16 配置 ~/.bashrc (PATH 含 ~/bin)"
 d_touch "$HOME_DIR/.bashrc"
 # 仅清理会导致 HMR 报错的历史 NODE_OPTIONS，保留你自己设置的其它 NODE_OPTIONS
 # 只在真要改动时备份（有历史 NODE_OPTIONS 行，或还没写 PATH）
@@ -1509,7 +1520,7 @@ grep -q 'HOME/bin' "$HOME_DIR/.bashrc" 2>/dev/null || d_echoapp "$HOME_DIR/.bash
 ok "~/.bashrc"
 
 # ---------- 4. fs.link fallback preload ----------
-log "4/15  写入 ~/dsh-link-fix.js (f2fs 硬链接 fallback：复制)"
+log "4/16  写入 ~/dsh-link-fix.js (f2fs 硬链接 fallback：复制)"
 d_out "$HOME_DIR/dsh-link-fix.js" <<'EOF'
 'use strict';
 const fs = require('fs');
@@ -1589,7 +1600,7 @@ EOF
 ok "~/dsh-link-fix.js"
 
 # ---------- 5. wrapper ----------
-log "5/15 写入 ~/bin/dsh (--expose-internals + preload + 权限模式)"
+log "5/16 写入 ~/bin/dsh (--expose-internals + preload + 权限模式)"
 d_mkdir "$HOME_DIR/bin"
 d_out "$HOME_DIR/bin/dsh" <<'EOF'
 #!__PREFIX__/bin/bash
@@ -1601,7 +1612,7 @@ d_chmod +x "$HOME_DIR/bin/dsh"
 ok "~/bin/dsh"
 
 # ---------- 6. bwrap-proot ----------
-log "6/15 写入 ~/bin/bwrap-proot (bwrap→proot + PATH + /bin/bash 替换)"
+log "6/16 写入 ~/bin/bwrap-proot (bwrap→proot + PATH + /bin/bash 替换)"
 d_out "$HOME_DIR/bin/bwrap-proot" <<'EOF'
 #!__PREFIX__/bin/bash
 export PATH="__PREFIX__/bin:__PREFIX__/bin/applets:${PATH:-}"
@@ -1640,7 +1651,7 @@ ok "~/bin/bwrap-proot"
 # 注意：已存在的文件不会被整体覆盖——只补齐缺失的 id 块，保留你手动添加的其它配置
 # terminal-bash 的 shellPath 由第 9 项直接改源码默认值；0.2.2 起该条目嵌套在终端
 # bundle 内，根层 patch 命中不到，写了只会让启动多一条 WARN，故不再写入。
-log "7/15 写入 ${DSH_DATA/#$HOME_DIR/~}/profiles/web/cordis.patch.yml (runnerCommand)"
+log "7/16 写入 ${DSH_DATA/#$HOME_DIR/~}/profiles/web/cordis.patch.yml (runnerCommand)"
 PATCH_YML="$DSH_DATA/profiles/web/cordis.patch.yml"
 d_mkdir "$(dirname "$PATCH_YML")"
 if [ ! -f "$PATCH_YML" ]; then
@@ -1679,7 +1690,7 @@ fi
 # ---------- 8. subprocess-local：terminal inspection 的 android 兼容 ----------
 # dsh 0.1.5+ 把 createProcessInspector 拆进 lib/runner-launch-<hash>.js（hash 每次发版都变），
 # 因此这里按特征字符串「new LinuxProcessInspector」动态定位文件，绝不写死文件名。
-log "8/15 补丁 dsh-subprocess-local (terminal inspection android)"
+log "8/16 补丁 dsh-subprocess-local (terminal inspection android)"
 SB_ROOT="$DSH_NM/@deepseek-ai/dsh-subprocess-local"
 if [ ! -d "$SB_ROOT" ]; then
   skip "dsh-subprocess-local 未安装（跳过）"
@@ -1710,7 +1721,7 @@ fi
 
 # ---------- 9. terminal-bash：shellPath 默认值 ----------
 # 同样动态定位（谁含旧的 /bin/bash 默认值就改谁），兼容 rc.6 旧写法与 rc.7+ 新写法。
-log "9/15 补丁 dsh-terminal-bash (shellPath 默认值)"
+log "9/16 补丁 dsh-terminal-bash (shellPath 默认值)"
 TB_ROOT="$DSH_NM/@deepseek-ai/dsh-terminal-bash"
 if [ ! -d "$TB_ROOT" ]; then
   skip "dsh-terminal-bash 未安装（跳过）"
@@ -1741,7 +1752,7 @@ else
 fi
 
 # ---------- 10. sharp WASM（attachment-local 依赖 sharp，android-arm64 无原生二进制） ----------
-log "10/15 补装 sharp WASM (@img/sharp-wasm32 + @emnapi)"
+log "10/16 补装 sharp WASM (@img/sharp-wasm32 + @emnapi)"
 SHARP_DIR="$DSH_NM/sharp"
 WASM_SRC="$HOME_DIR/sharp-wasm/node_modules"
 if [ ! -d "$SHARP_DIR" ]; then
@@ -1793,7 +1804,7 @@ fi
 # ---------- 11. SameSite Strict → Lax（外部 intent 打开浏览器时携带 cookie） ----------
 # 0.2.x 的 cookie 在 dsh-client-connection；0.3+ 搬到 dsh-host-authentication-token。
 # 两处都扫，避免升级后因为包拆分而漏补丁。
-log "11/15 补丁 auth-token (SameSite Strict→Lax)"
+log "11/16 补丁 auth-token (SameSite Strict→Lax)"
 CC_DIRS=()
 for d in \
   "$DSH_NM/@deepseek-ai/dsh-client-connection/lib" \
@@ -1825,7 +1836,7 @@ fi
 # 官方只发布了 darwin / linux-x64 / linux-arm64-gnu / win32 预编译产物，没有 android-arm64，
 # 且源码未公开、无法本地编译。这里用纯 JS 实现替代：通过 --expose-internals 直接访问同一批
 # Node 内部模块（与原生 addon 拿到的是同一个模块实例），dsh 的模块解析拦截因此可正常工作。
-log "12/15 补丁 node-addon-require-builtin (Android 无原生 binding，改用 --expose-internals)"
+log "12/16 补丁 node-addon-require-builtin (Android 无原生 binding，改用 --expose-internals)"
 NA_ROOT="$DSH_NM/node-addon-require-builtin"
 NA_FILE="$NA_ROOT/lib/index.js"
 if [ ! -f "$NA_FILE" ]; then
@@ -1876,7 +1887,7 @@ fi
 # unusable 并自动降级，flock 则是硬失败，所以只需要救这一个。
 # 包里自带 src/flock.c（Node-API v8，只依赖 node_api.h 与 sys/file.h，Android bionic 有
 # flock()），所以本地用 clang 编成 system.node，放进自建的平台包，再放开平台守卫。
-log "13/15 补丁 node-addon-system (flock 的 android-arm64 本地编译)"
+log "13/16 补丁 node-addon-system (flock 的 android-arm64 本地编译)"
 NS_ROOT="$DSH_NM/@deepseek-ai/node-addon-system"
 if [ ! -d "$NS_ROOT" ]; then
   NS_ROOT=$(find "$DSH_NM" -maxdepth 4 -type d -path "*@deepseek-ai/node-addon-system" \
@@ -1971,7 +1982,7 @@ fi
 # 走到 /data/data 时 Termux 用户无读权限 → EACCES → 被上层兜底成
 # "prompt rejected (session/agent-busy)"，表现为"一贴图就发不出去"。
 # 这里给 syncDirectory() 加上 EACCES/EPERM/ENOENT/EROFS 容错（跳过该层 fsync）。
-log "14/15 补丁 dsh-attachment-local (Android 目录 fsync 权限容错)"
+log "14/16 补丁 dsh-attachment-local (Android 目录 fsync 权限容错)"
 AL_ROOT="$DSH_NM/@deepseek-ai/dsh-attachment-local"
 if [ ! -d "$AL_ROOT" ]; then
   skip "dsh-attachment-local 未安装（跳过）"
@@ -2026,7 +2037,7 @@ fi
 # 表现为 ["read_image"] failed: Unable to persist attachment.
 # 这里把两处 await link(...) 换成 linkOrCopy()：硬链接失败时用 copyFile(COPYFILE_EXCL)
 # 复制（不移动源对象）；目标已存在仍抛 EEXIST，原有 digest 校验逻辑不变。
-log "15/15 补丁 dsh-attachment-local (Android 硬链接 fallback)"
+log "15/16 补丁 dsh-attachment-local (Android 硬链接 fallback)"
 AL_ROOT2="$DSH_NM/@deepseek-ai/dsh-attachment-local"
 if [ ! -d "$AL_ROOT2" ]; then
   skip "dsh-attachment-local 未安装（跳过）"
@@ -2085,7 +2096,54 @@ ALJS2
     *)       fail "补丁失败：$AL_OUT2" ;;
   esac
 fi
-
+# ---------- 16. dsh-client-connection：Android 外部 intent 顶层导航放行 ----------
+# 0.3.0 起 isTrustedApiRequest 一律拒绝 Sec-Fetch-Site: cross-site。
+# Android 上 `dsh web` 自动开浏览器走 am start（外部 intent），Chrome 给顶层导航
+# 以及 303 重定向都标 cross-site，导致登录 URL 直接 403 forbidden。
+# 这里只放行 GET + Sec-Fetch-Mode: navigate + Sec-Fetch-Dest: document 的顶层导航；
+# 跨站 fetch/WebSocket/RPC 与非 GET 导航仍被拦，放行后仍有 Origin 同源校验兜底。
+log "16/16 补丁 dsh-client-connection (Android 顶层导航放行)"
+NC_ROOT="$DSH_NM/@deepseek-ai/dsh-client-connection"
+if [ ! -d "$NC_ROOT" ]; then
+  skip "dsh-client-connection 未安装（跳过）"
+elif _nav_ok; then
+  ok "dsh-client-connection 已打补丁（跳过）"
+else
+  nc_files=$(grep -rlF --include='*.js' --exclude='*.bak' \
+    'if (header(request.headers, "sec-fetch-site") === "cross-site") return false;' \
+    "$NC_ROOT/lib" 2>/dev/null)
+  if [ -z "$nc_files" ]; then
+    fail "未找到 sec-fetch-site 守卫——dsh 结构可能已变，请人工检查 $NC_ROOT/lib"
+  else
+    nc_hit=0
+    for f in $nc_files; do
+      bk_save "$f" 16
+      if _dry; then nc_hit=$((nc_hit+1)); continue; fi
+      NC_OUT=$(NC_F="$f" node - <<'NAVJS'
+const fs = require("fs");
+const p = process.env.NC_F;
+const OLD = 'if (header(request.headers, "sec-fetch-site") === "cross-site") return false;';
+const NEW = 'if (header(request.headers, "sec-fetch-site") === "cross-site" && !(request.method === "GET" && header(request.headers, "sec-fetch-mode") === "navigate" && header(request.headers, "sec-fetch-dest") === "document")) return false;';
+let s = fs.readFileSync(p, "utf8");
+const n = s.split(OLD).length - 1;
+if (n !== 1) { console.log("NOMATCH"); process.exit(0); }
+fs.writeFileSync(p, s.replace(OLD, NEW));
+console.log("PATCHED");
+NAVJS
+)
+      if [ "$NC_OUT" = "PATCHED" ]; then
+        nc_hit=$((nc_hit+1))
+      else
+        fail "dsh-client-connection 替换失败（$NC_OUT）：$f"
+      fi
+    done
+    if [ "$nc_hit" -gt 0 ]; then
+      ok "dsh-client-connection 已打补丁（$nc_hit 个文件）"
+    else
+      fail "dsh-client-connection 补丁未生效，请人工检查 $NC_ROOT/lib"
+    fi
+  fi
+fi
 # ============ 自检 ============
 bar
 echo " 自检结果"
@@ -2098,8 +2156,7 @@ if _dry; then
 fi
 
 c=0
-TOTAL=15
-
+TOTAL=16
 check() {
   local desc="$1"; shift
   if "$@" >/dev/null 2>&1; then
@@ -2158,6 +2215,7 @@ else
   TOTAL=$((TOTAL-1))
   skip "auth-token (SameSite)（包未安装）"
 fi
+check_pkg_cmd "client-connection (顶层导航放行)" "$DSH_NM/@deepseek-ai/dsh-client-connection" _nav_ok
 check_pkg "require-builtin (JS fallback)"  "$DSH_NM/node-addon-require-builtin"  "js-expose-internals"
 check_pkg "attachment-local (android fsync)" "$DSH_NM/@deepseek-ai/dsh-attachment-local" "dsh-android-sync-guard"
 check_pkg "attachment-local (android hardlink)" "$DSH_NM/@deepseek-ai/dsh-attachment-local" "dsh-android-link-guard"
@@ -2188,6 +2246,7 @@ echo "   - npm 更新 dsh 后，包级补丁会被覆盖，请重新运行本脚
 echo "   - 第 10 项会自动匹配当前 sharp 版本并复用 ~/sharp-wasm 缓存"
 echo "   - 第 13 项用 clang 本地编译 flock.c（依赖随 nodejs 包提供的 node_api.h）"
 echo "   - 第 15 项在 f2fs 建不了硬链接时改用复制（附件多一次磁盘写，换取可用）"
+echo "   - 第 16 项放行 Android 外部 intent 的顶层导航（cross-site navigate），其余跨站请求仍拦"
 echo "   - 打完补丁后，用 'dsh web' 启动（建议先 cd ~/workspace）"
 
   # 本次若没有任何文件被备份，就把空快照目录删掉

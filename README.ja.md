@@ -240,9 +240,10 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 13 | `@deepseek-ai/node-addon-system`（ローカルコンパイル） | `flock` に android-arm64 のプリビルド成果物がなく、Agent がターンごとに `flock is not supported on android-arm64` を報告する |
 | 14 | `dsh-attachment-local`（動的検出） | 添付ディレクトリの fsync が権限の範囲を超えてしまい、画像を貼っただけで `prompt rejected (session/agent-busy)` が出る |
 | 15 | `dsh-attachment-local`（動的検出） | Android の f2fs はハードリンクを許可しないため、添付の保存時に `link()` が `EACCES` になり、画像を貼ると `Unable to persist attachment.` が出る |
+| 16 | `dsh-client-connection`（動的検出） | Android で `dsh web` がブラウザを自動で開くと、Chrome がトップレベルのナビゲーションに `Sec-Fetch-Site: cross-site` を付けるため、ログイン後に 403 `forbidden` で止まる |
 
 - 1、2 番目の項目は、DeepSeek Harness をインストールする前のパッチです。`install` の環境準備段階で `~/.gyp/include.gypi` と `~/.npmrc` を書き込むため、これらがないと `node-pty` がコンパイルできず、npm もパッケージを取得できません。
-- 3〜15 番目の項目は、DeepSeek Harness をインストールした後のパッチです。このうち 3、8、9、11、12、13、14、15 番目は既存のファイルを変更するパッチです。
+- 3〜16 番目の項目は、DeepSeek Harness をインストールした後のパッチです。このうち 3、8、9、11、12、13、14、15、16 番目は既存のファイルを変更するパッチです。
 - 変更前の元ファイルは `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/` にまとめてバックアップされます（`lib/` は dsh パッケージ内、`home/` はホームディレクトリ、`abs/` はその他の絶対パスに対応）。1 つのスナップショット内では同じファイルは最初の 1 件だけが保持され、スナップショットには `MANIFEST.txt`（日時、dsh バージョン、取得元のパス、サイズ、sha256）が付属します。
 
 ## スクリプトの特長
@@ -267,7 +268,7 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 2. **サンドボックス**：公式の bwrap/Landlock バックエンドは Linux カーネルの機能に依存していますが、Android カーネルはそれを提供しません。スクリプトは proot でパスレベルの代替を行います（`runnerCommand` インジェクション）。
 3. **パス**：`/bin/bash` や `/tmp` などの Linux 標準パスは Termux には存在しないため、スクリプトは一律に `$PREFIX` 下の実際のパスに変更します。マルチユーザー環境やデフォルト以外のインストール位置では `$PREFIX` は `/data/data/com.termux/files/usr` と等しくないため、スクリプトは `PREFIX` / `HOME` を検証してから採用し、検証に通らない場合のみデフォルト値にフォールバックします。
 4. **ネイティブ依存**：sharp には android-arm64 向けの公式プリビルドバイナリがないため、スクリプトは同バージョンの WASM 版で代替します。
-5. **ブラウザ認証**：`dsh web` がブラウザを自動で開くとき、`SameSite=Strict` の cookie は外部アプリからのナビゲーションでは送られないため、スクリプトは `Lax` に変更します（0.2.x は `dsh-client-connection`、0.3+ は `dsh-host-authentication-token` にあり、両方を確認します）。
+5. **ブラウザ認証**：`dsh web` がブラウザを自動で開くとき、`SameSite=Strict` の cookie は外部アプリからのナビゲーションでは送られないため、スクリプトは `Lax` に変更します（0.2.x は `dsh-client-connection`、0.3+ は `dsh-host-authentication-token` にあり、両方を確認します）。0.3+ ではリクエスト元の検証も行われます。Android の外部 intent から発生したトップレベルのナビゲーションは Chrome により `cross-site` とマークされ（303 リダイレクト後も同じです）、スクリプトは `GET` のトップレベルのナビゲーション（`Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`）を許可し、クロスサイトの fetch/WebSocket/RPC とその他のメソッドは引き続き拒否します。
 6. **ネイティブ拡張**：dsh の一部機能は Node のネイティブアドオンに依存しており、公式はデスクトッププラットフォーム向けのプリビルド成果物しか公開していません。スクリプトは「ローカルでコンパイルできるか」で 2 つの道筋に分けます：
     - **コンパイルできるもの**（例：`node-addon-system` の `flock`。パッケージに `src/flock.c` が同梱）：`clang` でその場で `system.node` にコンパイルし、自作の android-arm64 プラットフォームパッケージに入れてプラットフォームガードを外します——本来のネイティブなセマンティクスが保たれ、カーネルレベルのファイルロックが利用できます。
     - **コンパイルできないもの**（例：`node-addon-require-builtin`。ソースコードは非公開）：`--expose-internals` + 純粋な JS 実装で代替します（得られるのは同一の Node 内部モジュールのインスタンスです）。
@@ -284,6 +285,7 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 | 画像を貼ると `Unable to persist attachment.` が出る | 15 番目の項目が効いていません。同じファイルに `dsh-android-link-guard` があるか確認してください |
 | 「Termux 実行環境が見つかりません」と出る | Termux 以外の場所でファイル書き込み系のコマンドを実行しています。`status` / `help` は引き続き使用できます |
 | npm 12 で `node-pty` の再構築時に `EALLOWSCRIPTS` | 1.6.2 以降を使用してください。`package.json` の `allowScripts` 経由で再構築し、`npm_config_allow_scripts` は渡しません |
+| ブラウザに `forbidden`（403）と表示される | 16 番目の項目が効いていません。あるいは `?token=` を含むリンクをアドレスバーに手動で貼り付けて開いてください |
 
 ## 本プロジェクトについて
 

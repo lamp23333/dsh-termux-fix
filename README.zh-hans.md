@@ -240,9 +240,10 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 13 | `@deepseek-ai/node-addon-system`（本地编译） | `flock` 无 android-arm64 预编译产物，Agent 每轮运行报 `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local`（动态定位） | 附件目录 fsync 越权，一贴图就报 `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local`（动态定位） | Android 的 f2fs 不允许硬链接，保存附件时 `link()` 报 `EACCES`，一贴图就报 `Unable to persist attachment.` |
+| 16 | `dsh-client-connection`（动态定位） | Android 上 `dsh web` 自动打开浏览器时，Chrome 给顶层导航带 `Sec-Fetch-Site: cross-site`，登录后被 403 `forbidden` 挡住 |
 
 - 第 1、2 项是安装 DeepSeek Harness 前补丁。`install` 的环境准备阶段就会写 `~/.gyp/include.gypi` 与 `~/.npmrc`，否则 `node-pty` 编不过、npm 也拉不动包。
-- 第 3~15 项是安装 DeepSeek Harness 后补丁。其中第 3、8、9、11、12、13、14、15 项是对已有文件的修改补丁。
+- 第 3~16 项是安装 DeepSeek Harness 后补丁。其中第 3、8、9、11、12、13、14、15、16 项是对已有文件的修改补丁。
 - 改动前的原件集中备份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 对应 dsh 包内、`home/` 对应 Home 目录、`abs/` 对应其它绝对路径），同一份快照内同一文件只留最早一份，快照里附 `MANIFEST.txt`（时间、dsh 版本、来源路径、大小、sha256）。
 
 ## 脚本特性
@@ -267,7 +268,7 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 2. **沙箱**：官方 bwrap/Landlock 后端依赖 Linux 内核能力，Android 内核不提供，脚本用 proot 做路径级替代（`runnerCommand` 注入）。
 3. **路径**：`/bin/bash`、`/tmp` 等 Linux 标准路径在 Termux 不存在，脚本统一改到 `$PREFIX` 真实路径；多用户或非默认安装位置下 `$PREFIX` 并不等于 `/data/data/com.termux/files/usr`，所以脚本先校验 `PREFIX` / `HOME` 再采用，校验不过才回退默认值。
 4. **原生依赖**：sharp 在 android-arm64 没有官方预编译二进制，脚本改用同版本 WASM 版替代。
-5. **浏览器认证**：`dsh web` 自动打开浏览器时，`SameSite=Strict` 的 cookie 不被外部应用导航携带，脚本改为 `Lax`（0.2.x 在 `dsh-client-connection`，0.3+ 在 `dsh-host-authentication-token`，两处都会检查）。
+5. **浏览器认证**：`dsh web` 自动打开浏览器时，`SameSite=Strict` 的 cookie 不被外部应用导航携带，脚本改为 `Lax`（0.2.x 在 `dsh-client-connection`，0.3+ 在 `dsh-host-authentication-token`，两处都会检查）。0.3+ 还会校验请求来源：Android 外部 intent 触发的顶层导航会被 Chrome 标为 `cross-site`（303 重定向后仍是），脚本放行 `GET` 的顶层导航（`Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`），跨站 fetch/WebSocket/RPC 与其他方法仍拦截。
 6. **原生扩展**：dsh 部分能力依赖 Node 原生 addon，官方只发布桌面平台预编译产物。脚本按「能否本地编译」分两条路：
     - **可编译的**（如 `node-addon-system` 的 `flock`，包内自带 `src/flock.c`）：用 `clang` 现场编译成 `system.node`，放入自建的 android-arm64 平台包并放开平台守卫——保留真原生语义，内核级文件锁可用。
     - **不可编译的**（如 `node-addon-require-builtin`，源码未公开）：用 `--expose-internals` + 纯 JS 实现替代（拿到的是同一批 Node 内部模块实例）。
@@ -284,6 +285,7 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 | 贴图报 `Unable to persist attachment.` | 第 15 项没生效，检查同一文件里是否有 `dsh-android-link-guard` |
 | 报「找不到 Termux 运行环境」 | 你在非 Termux 里跑了写文件类命令；`status` / `help` 仍然可用 |
 | npm 12 下 `node-pty` 重建报 `EALLOWSCRIPTS` | 使用 1.6.2 及以上脚本；它会通过 `package.json` 的 `allowScripts` 重建，不再传 `npm_config_allow_scripts` |
+| 浏览器显示 `forbidden`（403） | 第 16 项没生效；也可先把带 `?token=` 的链接手动粘贴到地址栏打开 |
 
 ## 关于本项目
 
