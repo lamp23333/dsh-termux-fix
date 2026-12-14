@@ -37,7 +37,7 @@
 
 - Android 手机 + [Termux](https://termux.dev/)。
 - 设备可用空间建议预留 1.5 GB 以上（`node-pty` 与 `flock` 要现场编译；空间不足只警告，不会中止）。
-- Node.js 版本需满足 dsh 的 `engines.node`；0.3.0 系列要求 `^24.22.3 || >=26.13.1`，脚本会在打补丁前校验。
+- Node.js 版本需满足 DeepSeek Harness 的要求：v0.3.0 及以上版本要求 Node.js v24.22.3 及以上的 v24 版本，或 v26.13.1 及以上版本（不支持 v25.x）；脚本会在打补丁前读取它声明的 `engines.node` 并校验。
 - 可能需要使用 `termux-change-repo` 更换国内源。
 - 首次安装需联网（npm registry），可能需要使用 `npm config set registry https://registry.npmmirror.com` 更换 npm 国内源，可以使用 `npm config get registry` 验证是否更改成功。
 
@@ -225,7 +225,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 
 | # | 文件 / 修改 | 解决的原始问题 |
 |---|-------------|---------------|
-| 1 | `~/.gyp/include.gypi` | node-pty 编译报 `android_ndk_path` 未定义，dsh 装不上 |
+| 1 | `~/.gyp/include.gypi` | node-pty 编译报 `android_ndk_path` 未定义，DeepSeek Harness 装不上 |
 | 2 | `~/.npmrc` | npm 默认源下载慢/失败（切 npmmirror） |
 | 3 | `~/.bashrc` | `dsh` 命令找不到（PATH 补 `~/bin`） |
 | 4 | `~/dsh-link-fix.js` | f2fs 文件系统禁硬链接，会话保存报 `EACCES` |
@@ -236,7 +236,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 9 | `dsh-terminal-bash`（动态定位） | PTY 启动失败（shellPath 默认 `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp 无 android-arm64 原生二进制，启动报加载失败（attachment-local） |
 | 11 | `auth-token`（动态定位） | `dsh web` 自动打开浏览器后停在 authentication required |
-| 12 | `node-addon-require-builtin`（JS 兜底） | 官方无 android-arm64 原生产物，dsh 启动报 `No usable native binding found` |
+| 12 | `node-addon-require-builtin`（JS 兜底） | 官方无 android-arm64 原生产物，DeepSeek Harness 启动报 `No usable native binding found` |
 | 13 | `@deepseek-ai/node-addon-system`（本地编译） | `flock` 无 android-arm64 预编译产物，Agent 每轮运行报 `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local`（动态定位） | 附件目录 fsync 越权，一贴图就报 `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local`（动态定位） | Android 的 f2fs 不允许硬链接，保存附件时 `link()` 报 `EACCES`，一贴图就报 `Unable to persist attachment.` |
@@ -244,13 +244,13 @@ bash ~/apply-dsh-patches.sh uninstall --all
 
 - 第 1、2 项是安装 DeepSeek Harness 前补丁。`install` 的环境准备阶段就会写 `~/.gyp/include.gypi` 与 `~/.npmrc`，否则 `node-pty` 编不过、npm 也拉不动包。
 - 第 3~16 项是安装 DeepSeek Harness 后补丁。其中第 3、8、9、11、12、13、14、15、16 项是对已有文件的修改补丁。
-- 改动前的原件集中备份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 对应 dsh 包内、`home/` 对应 Home 目录、`abs/` 对应其它绝对路径），同一份快照内同一文件只留最早一份，快照里附 `MANIFEST.txt`（时间、dsh 版本、来源路径、大小、sha256）。
+- 改动前的原件集中备份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 对应 DeepSeek Harness 包内、`home/` 对应 Home 目录、`abs/` 对应其它绝对路径），同一份快照内同一文件只留最早一份，快照里附 `MANIFEST.txt`（时间、DeepSeek Harness 版本、来源路径、大小、sha256）。
 
 ## 脚本特性
 
 - **幂等**：可重复运行，已打补丁自动跳过，不会重复改。
 - **自动备份**：打补丁前把原件集中备份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`，同一份快照内同一文件只留最早一份；`restore [YYYYmmdd-HHMMSS]` 整份回滚，加 `--only=[文本]` 只回滚相对路径包含该文本的文件（例：`--only=index.js`），回滚前还会先把当前文件另存一份（可再回滚）。没改动任何文件时不会留下空快照。
-- **抗拆包**：包级补丁按「代码特征字符串」定位目标文件，不写死 `lib/index.js`。dsh 会把代码拆进 `lib/runner-launch-<hash>.js` 这类哈希命名文件（hash 每次发版都变），写死路径必然失效。
+- **抗拆包**：包级补丁按「代码特征字符串」定位目标文件，不写死 `lib/index.js`。DeepSeek Harness 会把代码拆进 `lib/runner-launch-<hash>.js` 这类哈希命名文件（hash 每次发版都变），写死路径必然失效。
 - **包缺失不误报**：对应包未安装时输出 `[SKIP]`，不计入失败项。
 - **自检**：跑完输出 `[OK]/[FAIL]` 清单，所有项全部通过才算成功（依赖缺失的项显示 `[SKIP]` 且不计入）；sed 类修改会再 grep 复核，不符预期直接报 `[FAIL]`。
 - **安装过程不碰敏感信息**：安装与打补丁都不会更改 API Key、会话历史和凭据文件。而备份与卸载是例外：使用备份命令 `backup 2` 会把 `.credentials.yaml` 打进 `settings.tar.gz`，使用卸载命令 `uninstall 5` 会删掉 `.credentials.yaml`，使用卸载命令 `uninstall 7` 会删掉 `sessions` / `attachments` / `storages`。
@@ -268,8 +268,10 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 2. **沙箱**：官方 bwrap/Landlock 后端依赖 Linux 内核能力，Android 内核不提供，脚本用 proot 做路径级替代（`runnerCommand` 注入）。
 3. **路径**：`/bin/bash`、`/tmp` 等 Linux 标准路径在 Termux 不存在，脚本统一改到 `$PREFIX` 真实路径；多用户或非默认安装位置下 `$PREFIX` 并不等于 `/data/data/com.termux/files/usr`，所以脚本先校验 `PREFIX` / `HOME` 再采用，校验不过才回退默认值。
 4. **原生依赖**：sharp 在 android-arm64 没有官方预编译二进制，脚本改用同版本 WASM 版替代。
-5. **浏览器认证**：`dsh web` 自动打开浏览器时，`SameSite=Strict` 的 cookie 不被外部应用导航携带，脚本改为 `Lax`（0.2.x 在 `dsh-client-connection`，0.3+ 在 `dsh-host-authentication-token`，两处都会检查）。0.3+ 还会校验请求来源：Android 外部 intent 触发的顶层导航会被 Chrome 标为 `cross-site`（303 重定向后仍是），脚本放行 `GET` 的顶层导航（`Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`），跨站 fetch/WebSocket/RPC 与其他方法仍拦截。
-6. **原生扩展**：dsh 部分能力依赖 Node 原生 addon，官方只发布桌面平台预编译产物。脚本按「能否本地编译」分两条路：
+5. **浏览器认证**：`dsh web` 自动打开浏览器时，浏览器会把这次跳转视为来自外部应用的导航。
+    - 在 v0.2.x 中，登录 cookie 带有 `SameSite=Strict`，这种外部应用发起的导航不会携带该 cookie，导致 `dsh web` 自动打开浏览器后无法完成认证；脚本把它改为 `Lax`，让浏览器在顶层导航时也带上 cookie。
+    - v0.3.0 及以上版本把这段 cookie 逻辑从 `dsh-client-connection` 搬到了 `dsh-host-authentication-token`，所以脚本会同时检查这两个位置并修改。另外，v0.3.0 及以上版本还会校验请求来源：Android 通过外部 intent（例如 `am start`）打开浏览器时，Chrome 会把顶层导航标记为 `Sec-Fetch-Site: cross-site`，而且经过 303 重定向后仍然保持 `cross-site`，DeepSeek Harness 会因此返回 403 `forbidden`。脚本只放行使用 `GET` 方法的顶层导航（同时满足 `Sec-Fetch-Mode: navigate` 与 `Sec-Fetch-Dest: document`），其余跨站 fetch、WebSocket、RPC 以及非 `GET` 的导航仍然会被拦截，放行后的请求也还会继续经过 `Origin` 同源校验。
+6. **原生扩展**：DeepSeek Harness 部分能力依赖 Node 原生 addon，官方只发布桌面平台预编译产物。脚本按「能否本地编译」分两条路：
     - **可编译的**（如 `node-addon-system` 的 `flock`，包内自带 `src/flock.c`）：用 `clang` 现场编译成 `system.node`，放入自建的 android-arm64 平台包并放开平台守卫——保留真原生语义，内核级文件锁可用。
     - **不可编译的**（如 `node-addon-require-builtin`，源码未公开）：用 `--expose-internals` + 纯 JS 实现替代（拿到的是同一批 Node 内部模块实例）。
 

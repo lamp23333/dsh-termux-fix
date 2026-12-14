@@ -37,7 +37,7 @@
 
 - Android 手機 + [Termux](https://termux.dev/)。
 - 裝置可用空間建議預留 1.5 GB 以上（`node-pty` 與 `flock` 需在本機編譯；空間不足僅會警告，不會中止）。
-- Node.js 版本需符合 dsh 的 `engines.node`；0.3.0 系列要求 `^24.22.3 || >=26.13.1`，腳本會在套用修補程式前檢查。
+- Node.js 版本需符合 DeepSeek Harness 的要求：v0.3.0 及以上版本要求 Node.js v24.22.3 及以上的 v24 版本，或 v26.13.1 及以上版本（不支援 v25.x）；腳本會在套用修補程式前讀取它宣告的 `engines.node` 並檢查。
 - 若 `pkg install` 緩慢或失敗，可使用 `termux-change-repo` 更換為較近的鏡像站。
 - 首次安裝需連上網路（npm registry）。若下載緩慢，可用 `npm config set registry <鏡像網址>` 指定較快的鏡像站，再以 `npm config get registry` 確認是否設定成功。
 
@@ -225,7 +225,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 
 | # | 檔案 / 修改 | 解決的原始問題 |
 |---|-------------|---------------|
-| 1 | `~/.gyp/include.gypi` | node-pty 編譯時因 `android_ndk_path` 未定義而失敗，導致 dsh 無法安裝 |
+| 1 | `~/.gyp/include.gypi` | node-pty 編譯時因 `android_ndk_path` 未定義而失敗，導致 DeepSeek Harness 無法安裝 |
 | 2 | `~/.npmrc` | npm 預設 registry 下載緩慢或失敗（改為 npmmirror） |
 | 3 | `~/.bashrc` | 找不到 `dsh` 指令（在 PATH 加入 `~/bin`） |
 | 4 | `~/dsh-link-fix.js` | f2fs 檔案系統禁止硬連結，儲存工作階段時出現 `EACCES` |
@@ -236,7 +236,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 9 | `dsh-terminal-bash`（動態定位） | PTY 啟動失敗（shellPath 預設 `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp 無 android-arm64 原生二進位檔，啟動時回報載入失敗（attachment-local） |
 | 11 | `auth-token`（動態定位） | `dsh web` 自動開啟瀏覽器後停在 authentication required 步驟 |
-| 12 | `node-addon-require-builtin`（JS 備援方案） | 官方未提供 android-arm64 原生建置產物，dsh 啟動報 `No usable native binding found` |
+| 12 | `node-addon-require-builtin`（JS 備援方案） | 官方未提供 android-arm64 原生建置產物，DeepSeek Harness 啟動報 `No usable native binding found` |
 | 13 | `@deepseek-ai/node-addon-system`（本機編譯） | `flock` 無 android-arm64 預先編譯的產物，Agent 每一輪都會回報 `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local`（動態定位） | 附件目錄的 fsync 超出權限範圍，一貼圖就會出現 `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local`（動態定位） | Android 的 f2fs 不允許硬連結，儲存附件時 `link()` 回報 `EACCES`，一貼圖就出現 `Unable to persist attachment.` |
@@ -244,13 +244,13 @@ bash ~/apply-dsh-patches.sh uninstall --all
 
 - 第 1、2 項是安裝 DeepSeek Harness 前的修補程式。`install` 的環境準備階段就會寫入 `~/.gyp/include.gypi` 與 `~/.npmrc`，否則 `node-pty` 會編譯失敗，npm 也無法下載套件。
 - 第 3~16 項是安裝 DeepSeek Harness 後的修補程式。其中第 3、8、9、11、12、13、14、15、16 項是修改既有檔案的修補程式。
-- 修改前的原件集中備份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 對應 dsh 套件內、`home/` 對應 Home 目錄、`abs/` 對應其他絕對路徑），同一份快照內同一檔案只保留最早一份，快照中附有 `MANIFEST.txt`（時間、dsh 版本、來源路徑、大小、sha256）。
+- 修改前的原件集中備份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 對應 DeepSeek Harness 套件內、`home/` 對應 Home 目錄、`abs/` 對應其他絕對路徑），同一份快照內同一檔案只保留最早一份，快照中附有 `MANIFEST.txt`（時間、DeepSeek Harness 版本、來源路徑、大小、sha256）。
 
 ## 腳本特性
 
 - **冪等**：可重複執行，已打修補程式自動跳過，不會重複修改。
 - **自動備份**：套用修補程式前，會先將原件集中備份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`，同一份快照內同一檔案只保留最早一份；`restore [YYYYmmdd-HHMMSS]` 可整份回滾，加上 `--only=[文字]` 則只回滾相對路徑包含該文字的檔案（例：`--only=index.js`），回滾前還會先將目前檔案另存一份（可再回滾）。未修改任何檔案時不會留下空快照。
-- **不受程式碼拆分影響**：套件級修補程式按「程式碼特徵字串」定位目標檔案，不寫死 `lib/index.js`。dsh 會把程式碼拆進 `lib/runner-launch-<hash>.js` 這類雜湊命名檔案（hash 每次發版都變），寫死路徑必然失效。
+- **不受程式碼拆分影響**：套件級修補程式按「程式碼特徵字串」定位目標檔案，不寫死 `lib/index.js`。DeepSeek Harness 會把程式碼拆進 `lib/runner-launch-<hash>.js` 這類雜湊命名檔案（hash 每次發版都變），寫死路徑必然失效。
 - **套件缺失不誤報**：對應套件未安裝時輸出 `[SKIP]`，不計入失敗項。
 - **自我檢查**：執行完畢後輸出 `[OK]/[FAIL]` 清單，所有項全部通過才算成功（依賴缺失的項顯示 `[SKIP]` 且不計入）；sed 類修改會再以 grep 複查，不符預期直接回報 `[FAIL]`。
 - **安裝過程不碰敏感資訊**：安裝與套用修補程式都不會變更 API Key、工作階段歷史與憑證檔案。但備份與解除安裝是例外：使用備份指令 `backup 2` 會把 `.credentials.yaml` 打包進 `settings.tar.gz`，使用解除安裝指令 `uninstall 5` 會刪除 `.credentials.yaml`，使用解除安裝指令 `uninstall 7` 會刪除 `sessions` / `attachments` / `storages`。
@@ -268,8 +268,10 @@ DSH 底層為 Linux 桌面設計，在 Android 上主要有六類水土不服：
 2. **沙箱**：官方 bwrap/Landlock 後端依賴 Linux 核心能力，Android 核心不提供，腳本用 proot 做路徑級替代（`runnerCommand` 注入）。
 3. **路徑**：`/bin/bash`、`/tmp` 等 Linux 標準路徑在 Termux 不存在，腳本統一改到 `$PREFIX` 真實路徑；多使用者或非預設安裝位置下 `$PREFIX` 並不等於 `/data/data/com.termux/files/usr`，所以腳本先驗證 `PREFIX` / `HOME` 再採用，驗證不過才回退預設值。
 4. **原生依賴**：sharp 在 android-arm64 沒有官方預編譯二進位檔，腳本改用同版本的 WASM 版本代替。
-5. **瀏覽器認證**：`dsh web` 自動開啟瀏覽器時，`SameSite=Strict` 的 cookie 不被外部應用程式導覽攜帶，腳本改為 `Lax`（0.2.x 在 `dsh-client-connection`，0.3+ 在 `dsh-host-authentication-token`，兩處都會檢查）。0.3+ 還會檢查請求來源：Android 外部 intent 觸發的頂層導覽會被 Chrome 標為 `cross-site`（303 重新導向後仍是），腳本放行 `GET` 的頂層導覽（`Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`），跨站的 fetch/WebSocket/RPC 與其他方法仍會攔截。
-6. **原生擴充**：dsh 部分能力依賴 Node 原生 addon，官方只發布桌面平台預編譯產物。腳本按「能否本機編譯」分兩條路：
+5. **瀏覽器認證**：`dsh web` 自動開啟瀏覽器時，瀏覽器會把這次跳轉視為來自外部應用程式的導覽。
+    - 在 v0.2.x 中，登入 cookie 帶有 `SameSite=Strict`，這種外部應用程式發起的導覽不會攜帶該 cookie，導致 `dsh web` 自動開啟瀏覽器後無法完成認證；腳本把它改為 `Lax`，讓瀏覽器在頂層導覽時也帶上 cookie。
+    - v0.3.0 及以上版本把這段 cookie 邏輯從 `dsh-client-connection` 搬到了 `dsh-host-authentication-token`，所以腳本會同時檢查這兩個位置並修改。另外，v0.3.0 及以上版本還會檢查請求來源：Android 透過外部 intent（例如 `am start`）開啟瀏覽器時，Chrome 會把頂層導覽標記為 `Sec-Fetch-Site: cross-site`，而且經過 303 重新導向後仍然保持 `cross-site`，DeepSeek Harness 會因此回傳 403 `forbidden`。腳本只放行使用 `GET` 方法的頂層導覽（同時符合 `Sec-Fetch-Mode: navigate` 與 `Sec-Fetch-Dest: document`），其餘跨站 fetch、WebSocket、RPC 以及非 `GET` 的導覽仍然會被攔截，放行後的請求也還會繼續經過 `Origin` 同源檢查。
+6. **原生擴充**：DeepSeek Harness 部分能力依賴 Node 原生 addon，官方只發布桌面平台預編譯產物。腳本按「能否本機編譯」分兩條路：
     - **可編譯的**（如 `node-addon-system` 的 `flock`，套件內自帶 `src/flock.c`）：用 `clang` 直接編譯成 `system.node`，放入自建的 android-arm64 平台套件並繞過平台檢查——保留真正的原生語意，核心級檔案鎖可用。
     - **不可編譯的**（如 `node-addon-require-builtin`，原始碼未公開）：用 `--expose-internals` + 純 JS 實作替代（取得的是同一組 Node 內部模組實例）。
 
