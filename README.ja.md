@@ -38,6 +38,7 @@ Android 端末で Termux を使って DeepSeek Harness をデプロイすると�
 - Android 端末 + [Termux](https://termux.dev/)
 - 端末の空き容量は 1.5 GB 以上を確保することを推奨します（`node-pty` と `flock` はその場でコンパイルします。不足している場合は警告のみで、中止はしません）。
 - Node.js は DeepSeek Harness の要件を満たす必要があります。v0.3.0 以降では Node.js v24.22.3 以上の v24 系、または v26.13.1 以上のバージョンが必要です（v25.x は非対応）。スクリプトはパッチ適用前に、DeepSeek Harness が宣言する `engines.node` を読み取って確認します。
+- 17〜20 番目と 23 番目の項目（CUA、ripgrep、Office / PDF 変換、PowerShell）には追加コンポーネントが必要です：これはオプション範囲で、`patch` / `install` / `all` の問いに y と答えるか `patch 2` で自動インストールされます。詳細は「備考」として参照。
 - `pkg install` が遅い、または失敗する場合は、`termux-change-repo` でより近いミラーに切り替えられます。
 - 初回インストールにはネットワーク接続（npm registry）が必要です。ダウンロードが遅い場合は `npm config set registry <ミラーURL>` でより速いミラーに切り替えることができます。設定が反映されたかは `npm config get registry` で確認できます。
 
@@ -128,6 +129,13 @@ dsh web
 ビルド時：clang make python pkg-config（`ld` がない場合は binutils も自動で追加します）
 ```
 
+以下のコンポーネントはオプション範囲に属します：`patch` / `install` / `all` で「オプションの依存関係もインストールするか」に y と答える、または `patch 2` を実行すると自動で入ります。入れなくても動作に支障はありません。
+
+- Android CUA（17・18 番目の項目）：`android-tools`（adb）と、端末側で一度「USB デバッグを許可」をタップしての認可が必要です。非 ASCII テキストの入力には ADBKeyboard 入力メソッド（`com.android.adbkeyboard/.AdbIME`、実行時に上流 senzhk/ADBKeyBoard からダウンロードして adb でインストールし、有効化のみで既定にはしません）も必要です。
+- ワークスペース検索（19 番目の項目）：`ripgrep`（`$PREFIX/bin/rg` を提供）。
+- Office / PDF（20 番目の項目）：`poppler`、Python Office パッケージ（pypdf / python-docx / openpyxl / python-pptx）、および `libreoffice-kit-wasm@0.2.4`（展開約 146M、dsh の node_modules に配置）。
+- PowerShell（23 番目の項目）：`dotnet-runtime-8.0` + PowerShell 7.4.22（NuGet）+ 自前ビルドの `libpsl-native.so` + `$PREFIX/bin/pwsh`。インストール後も既定では無効です —— PowerShell は公式の Windows 専用既定であり、それ以外のプラットフォーム（Android を含む）は一律 bash が既定で、切り替えるには dsh 内の 32 か所の `process.platform` ゲートを自分で入れ替える必要があります。
+
 ## バックアップと復元
 
 > [!IMPORTANT]
@@ -212,7 +220,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | --- | --- |
 | `status` | 環境の状態を表示 |
 | `doctor` | 環境の状態について詳細なレポートを表示 |
-| `patch` | パッチのみをインストール |
+| `patch` | パッチをインストール（1/2 のスコープ指定可。引数なしではオプション依存関係を尋ねます） |
 | `install` | DeepSeek Harness のみをインストール |
 | `all` | DeepSeek Harness とパッチをインストール |
 | `channels` | DeepSeek Harness の最新バージョンを確認 |
@@ -241,9 +249,16 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 14 | `dsh-attachment-local`（動的検出） | 添付ディレクトリの fsync が権限の範囲を超えてしまい、画像を貼っただけで `prompt rejected (session/agent-busy)` が出る |
 | 15 | `dsh-attachment-local`（動的検出） | Android の f2fs はハードリンクを許可しないため、添付の保存時に `link()` が `EACCES` になり、画像を貼ると `Unable to persist attachment.` が出る |
 | 16 | `dsh-client-connection`（動的検出） | Android で `dsh web` がブラウザを自動で開くと、Chrome がトップレベルのナビゲーションに `Sec-Fetch-Site: cross-site` を付けるため、ログイン後に 403 `forbidden` で止まる |
+| 17 | `dsh-web-app/cua.patch.yml` | CUA の構成がプラットフォーム式で macOS / Windows に限定されており、Android には入口がない。Android でも有効にして cua-android を組み込む |
+| 18 | `@deepseek-ai/dsh-cua-android`（自前の Provider） | 公式 CUA には Android 用の Provider がなく、画面を読むこともタップすることもできない（`installCua` インターフェース経由で組み込み、ADB 駆動） |
+| 19 | `@vscode/ripgrep`（動的検出） | `@vscode/ripgrep` は `android-arm64` のプラットフォームパッケージを見つけられず、`glob` / `grep` とワークスペース検索が使えない（Termux の `rg` にフォールバック、`pkg install ripgrep` が必要） |
+| 20 | `dsh-office-kit`（設定） | Android にはネイティブの LibreOffice エンジンがない。フォントディレクトリを指定しないと PDF 変換 / プレビューが `No usable fonts` で失敗する（WASM エンジン + `/system/fonts` に変更） |
+| 21 | `dsh-experimental-voice-input-bundle`（設定） | Android には sherpa-onnx のプラットフォームパッケージがなく、ローカル SenseVoice は読み込みで失敗する。Android ではローカル Provider を無効にし、オンライン ASR を残す |
+| 22 | `~/.dsh/profiles/web/cordis.patch.yml`（設定） | `ui-sidebar-browser` は Desktop 専用（web では既定で無効）。公式に web の opt-in が可能なので有効にする |
+| 23 | `pwsh`（確認のみ、ファイルは変更しない） | PowerShell は Windows の既定シェル（`platform !== 'win32'` でゲート）。オプション範囲で pwsh を入れますが、既定は bash のままです（ctx.shell を共有するため二者択一） |
 
 - 1、2 番目の項目は、DeepSeek Harness をインストールする前のパッチです。`install` の環境準備段階で `~/.gyp/include.gypi` と `~/.npmrc` を書き込むため、これらがないと `node-pty` がコンパイルできず、npm もパッケージを取得できません。
-- 3〜16 番目の項目は、DeepSeek Harness をインストールした後のパッチです。このうち 3、8、9、11、12、13、14、15、16 番目は既存のファイルを変更するパッチです。
+- 3〜23 番目の項目は、DeepSeek Harness をインストールした後のパッチです。このうち 3、8、9、11、12、13、14、15、16、17、19、20、21、22 番目は既存のファイルを変更するパッチです。
 - 変更前の元ファイルは `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/` にまとめてバックアップされます（`lib/` は DeepSeek Harness パッケージ内、`home/` はホームディレクトリ、`abs/` はその他の絶対パスに対応）。1 つのスナップショット内では同じファイルは最初の 1 件だけが保持され、スナップショットには `MANIFEST.txt`（日時、DeepSeek Harness バージョン、取得元のパス、サイズ、sha256）が付属します。
 
 ## スクリプトの特長
@@ -259,10 +274,11 @@ bash ~/apply-dsh-patches.sh uninstall --all
 - **Termux 外でも診断可能**：Termux の中で実行していない場合でも、`help` / `status` / `doctor` / `channels` は通常どおり使え、ファイル書き込み系のコマンドはエラーを出してすぐ終了します。
 - **範囲を明示、デフォルトなし**：`backup` / `uninstall` の各範囲は対等で、引数なしでは範囲を一覧表示するだけです。`--yes` でもデータ破棄の確認は省略できません（セッションデータの削除には `PURGE` の手入力が必要です）。
 - **公式のデータディレクトリに追従**：`status`、7 番目のパッチ、`backup`、`uninstall` はいずれも `${DSH_HOME:-~/.dsh}` でデータディレクトリを解決し、`~/.dsh` を決め打ちしません。
+- **オプション依存関係は別スコープ**：17〜20・23 番目の項目の付帯コンポーネント（adb / ADBKeyboard / ripgrep / poppler / Python Office パッケージ / WASM エンジン / pwsh）は「オプション」にまとめてあり、`patch` / `install` / `all` では一度だけ尋ねます（既定は入れない）。入れるには `patch 2` を使います。入れなくても必須機能は普通に使えます。
 
 ## 原理の概要
 
-DSH は基本的に Linux デスクトップ向けに設計されており、Android 上では主に 6 種類の不適合があります：
+DSH は基本的に Linux デスクトップ向けに設計されており、Android 上では主に 7 種類の不適合があります：
 
 1. **ファイルシステム**：Android の f2fs は `link()` を拒否します（`EACCES` を返します）。しかも添付を保存する主要な経路は、まさに「一時ファイル --link--> 正式なファイル」です。スクリプトは二段構えで対処します。preload で `fs.link` / `fs.promises.link` をフックし、CommonJS 側の呼び出し向けにフォールバックを用意します（失敗時は `copyFile` でコピーし、元のファイルは残します）。加えて `dsh-attachment-local` では 2 か所の `link()` を `linkOrCopy()` に置き換え、ハードリンクに失敗したら `copyFile` でコピーします（15 番目の項目）——ESM の `import { link }` は組み込みモジュールの元の関数を取得するため、preload ではフックできません。
 2. **サンドボックス**：公式の bwrap/Landlock バックエンドは Linux カーネルの機能に依存していますが、Android カーネルはそれを提供しません。スクリプトは proot でパスレベルの代替を行います（`runnerCommand` インジェクション）。
@@ -274,6 +290,8 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 6. **ネイティブ拡張**：DeepSeek Harness の一部機能は Node のネイティブアドオンに依存しており、公式はデスクトッププラットフォーム向けのプリビルド成果物しか公開していません。スクリプトは「ローカルでコンパイルできるか」で 2 つの道筋に分けます：
     - **コンパイルできるもの**（例：`node-addon-system` の `flock`。パッケージに `src/flock.c` が同梱）：`clang` でその場で `system.node` にコンパイルし、自作の android-arm64 プラットフォームパッケージに入れてプラットフォームガードを外します——本来のネイティブなセマンティクスが保たれ、カーネルレベルのファイルロックが利用できます。
     - **コンパイルできないもの**（例：`node-addon-require-builtin`。ソースコードは非公開）：`--expose-internals` + 純粋な JS 実装で代替します（得られるのは同一の Node 内部モジュールのインスタンスです）。
+
+7. **プラットフォームゲート**：DeepSeek Harness の多くの機能は `process.platform` や profile 名でゲートされています。CUA（`ui-cua` の `platform !== 'darwin' && !== 'win32'`）、ローカル SenseVoice（ランタイムのホワイトリストは darwin / linux / win のみ）、PowerShell（`platform !== 'win32'`）は Android では入口すら存在せず、`ui-sidebar-browser`、テレメトリ、`workspace-dependencies` は `profileContext?.name !== 'desktop'` により Electron のデスクトップシェルでのみ有効になります。スクリプトは公式が用意した余地に沿って処理します。開放できるプラットフォームゲート（CUA、サイドバーのブラウザー）は開放したうえで**公式の契約**に則って接続します —— 18 番目の項目は独自のスマホ操作プラグインを作るのではなく、公式の `installCua()` インターフェースで Android Provider（ADB 駆動）を実装します。プラットフォームパッケージが存在しないもの（SenseVoice）は明示的に無効にしてオンライン ASR へ制御されたフォールバックを行い、公式の既定どおりでよいもの（PowerShell）は実行可能かどうかの確認だけを行います。
 
 ## トラブルシューティング
 
@@ -288,6 +306,10 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 | 「Termux 実行環境が見つかりません」と出る | Termux 以外の場所でファイル書き込み系のコマンドを実行しています。`status` / `help` は引き続き使用できます |
 | npm 12 で `node-pty` の再構築時に `EALLOWSCRIPTS` | 1.6.2 以降を使用してください。`package.json` の `allowScripts` 経由で再構築し、`npm_config_allow_scripts` は渡しません |
 | ブラウザに `forbidden`（403）と表示される | 16 番目の項目が効いていません。あるいは `?token=` を含むリンクをアドレスバーに手動で貼り付けて開いてください |
+| CUA で `ANDROID_DEVICE_UNAVAILABLE` が出る | 認可済みの端末がありません。端末で「USB デバッグを許可」を一度タップするか、`adb connect 127.0.0.1:5555` を実行してからもう一度タップしてください |
+| CUA で中国語を入力すると `ANDROID_IME_UNAVAILABLE` が出る | ADBKeyboard 入力メソッド（`com.android.adbkeyboard/.AdbIME`）をインストールしてください：`patch 2` が上流からダウンロードして入れます。ASCII のみなら不要です |
+| ワークスペース検索 / `glob` が `rg` を見つけられない | 19 番目の項目が効いていないか、ripgrep が未インストールです（`pkg install ripgrep`） |
+| ドキュメントの PDF 変換 / プレビューで `No usable fonts` が出る | 20 番目の項目が効いていません。`dsh-web-app/cordis.patch.yml` の office-kit に `fontDirectories: ['/system/fonts']` があるか、WASM エンジンと poppler が入っているかを確認してください |
 
 ## 本プロジェクトについて
 

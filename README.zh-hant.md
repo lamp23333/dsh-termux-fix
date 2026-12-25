@@ -38,6 +38,7 @@
 - Android 手機 + [Termux](https://termux.dev/)。
 - 裝置可用空間建議預留 1.5 GB 以上（`node-pty` 與 `flock` 需在本機編譯；空間不足僅會警告，不會中止）。
 - Node.js 版本需符合 DeepSeek Harness 的要求：v0.3.0 及以上版本要求 Node.js v24.22.3 及以上的 v24 版本，或 v26.13.1 及以上版本（不支援 v25.x）；腳本會在套用修補程式前讀取它宣告的 `engines.node` 並檢查。
+- CUA、Office / PDF 轉換、PowerShell（第 17~20、23 項）需要額外元件：屬可選範圍，`patch` / `install` / `all` 詢問時答 y 或 `patch 2` 會自動一併安裝，詳見「備註」。
 - 若 `pkg install` 緩慢或失敗，可使用 `termux-change-repo` 更換為較近的鏡像站。
 - 首次安裝需連上網路（npm registry）。若下載緩慢，可用 `npm config set registry <鏡像網址>` 指定較快的鏡像站，再以 `npm config get registry` 確認是否設定成功。
 
@@ -128,6 +129,13 @@ dsh web
 編譯時：clang make python pkg-config（缺少 `ld` 時另會補裝 binutils）
 ```
 
+以下元件屬於可選範圍：`patch` / `install` / `all` 問「是否同時安裝可選依賴？」時答 y 就會自動安裝（也可單獨 `patch 2`）；不安裝也不影響運作。
+
+- Android CUA（第 17、18 項）：`android-tools`（adb），裝置需在手機上點一次「允許 USB 偵錯」；輸入非 ASCII 文字還需要 ADBKeyboard 輸入法（`com.android.adbkeyboard/.AdbIME`，執行時從上游 senzhk/ADBKeyBoard 下載並經 adb 安裝、只啟用不設預設）。
+- 工作區搜尋（第 19 項）：`ripgrep`，提供 `$PREFIX/bin/rg`。
+- Office / PDF（第 20 項）：`poppler`、Python Office 套件（pypdf / python-docx / openpyxl / python-pptx），以及 `libreoffice-kit-wasm@0.2.4`（解包約 146M，放 dsh 的 node_modules）。
+- PowerShell（第 23 項）：`dotnet-runtime-8.0` + PowerShell 7.4.22（NuGet）+ 自編 `libpsl-native.so` + `$PREFIX/bin/pwsh`；安裝後預設不啟用 —— PowerShell 是官方 Windows 專屬預設，其他平台（含 Android）一律預設 bash，要切換需自行對調 dsh 裡 32 處 `process.platform` 閘控。
+
 ## 備份與還原
 
 > [!IMPORTANT]
@@ -212,7 +220,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | --- | --- |
 | `status` | 顯示環境狀態 |
 | `doctor` | 顯示環境狀態的詳細報告 |
-| `patch` | 僅安裝修補程式 |
+| `patch` | 安裝修補程式（可帶 1/2；不帶參數會問是否安裝可選依賴） |
 | `install` | 僅安裝 DeepSeek Harness |
 | `all` | 安裝 DeepSeek Harness 與修補程式 |
 | `channels` | 查詢 DeepSeek Harness 最新版本 |
@@ -241,9 +249,16 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 14 | `dsh-attachment-local`（動態定位） | 附件目錄的 fsync 超出權限範圍，一貼圖就會出現 `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local`（動態定位） | Android 的 f2fs 不允許硬連結，儲存附件時 `link()` 回報 `EACCES`，一貼圖就出現 `Unable to persist attachment.` |
 | 16 | `dsh-client-connection`（動態定位） | Android 上 `dsh web` 自動開啟瀏覽器時，Chrome 會讓頂層導覽帶上 `Sec-Fetch-Site: cross-site`，登入後被 403 `forbidden` 擋下 |
+| 17 | `dsh-web-app/cua.patch.yml` | CUA 的組合被平台表達式鎖在 macOS / Windows，Android 上沒有任何入口；改成 Android 也啟用並掛上 cua-android |
+| 18 | `@deepseek-ai/dsh-cua-android`（自建 Provider） | 官方 CUA 在 Android 上沒有 Provider，讀不到畫面也無法點擊（透過 `installCua` 介面接入，ADB 驅動） |
+| 19 | `@vscode/ripgrep`（動態定位） | `@vscode/ripgrep` 找不到 `android-arm64` 平台套件，`glob` / `grep` 與工作區搜尋不可用（改用 Termux 的 `rg`，需 `pkg install ripgrep`） |
+| 20 | `dsh-office-kit`（設定） | Android 沒有原生 LibreOffice 引擎；未改字型目錄時轉 PDF / 預覽會報 `No usable fonts`（改用 WASM 引擎 + `/system/fonts`） |
+| 21 | `dsh-experimental-voice-input-bundle`（設定） | Android 沒有 sherpa-onnx 平台套件，本地 SenseVoice 載入即報錯；Android 上停用本地 Provider，保留線上 ASR |
+| 22 | `~/.dsh/profiles/web/cordis.patch.yml`（設定） | `ui-sidebar-browser` 是 Desktop 專屬（web 預設停用）；官方說 web 可 opt-in，改為啟用 |
+| 23 | `pwsh`（檢查，不改檔） | PowerShell 是 Windows 預設 shell（`platform !== 'win32'` 閘控）；可選範圍會安裝 pwsh，但預設仍 bash（與 bash 共用 ctx.shell，只能二選一） |
 
 - 第 1、2 項是安裝 DeepSeek Harness 前的修補程式。`install` 的環境準備階段就會寫入 `~/.gyp/include.gypi` 與 `~/.npmrc`，否則 `node-pty` 會編譯失敗，npm 也無法下載套件。
-- 第 3~16 項是安裝 DeepSeek Harness 後的修補程式。其中第 3、8、9、11、12、13、14、15、16 項是修改既有檔案的修補程式。
+- 第 3~23 項是安裝 DeepSeek Harness 後的修補程式。其中第 3、8、9、11、12、13、14、15、16、17、19、20、21、22 項是修改既有檔案的修補程式。
 - 修改前的原件集中備份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 對應 DeepSeek Harness 套件內、`home/` 對應 Home 目錄、`abs/` 對應其他絕對路徑），同一份快照內同一檔案只保留最早一份，快照中附有 `MANIFEST.txt`（時間、DeepSeek Harness 版本、來源路徑、大小、sha256）。
 
 ## 腳本特性
@@ -259,10 +274,11 @@ bash ~/apply-dsh-patches.sh uninstall --all
 - **非 Termux 可診斷**：不在 Termux 中執行時，`help` / `status` / `doctor` / `channels` 照常可用，寫入檔案類指令會直接報錯退出。
 - **範圍明確、無預設**：`backup` / `uninstall` 的各範圍地位相同，不帶參數只會列出範圍；`--yes` 也不能跳過資料銷毀確認（刪除工作階段資料必須手動輸入 `PURGE`）。
 - **跟隨官方資料根**：`status`、第 7 項修補程式、`backup`、`uninstall` 一律依 `${DSH_HOME:-~/.dsh}` 解析，不寫死 `~/.dsh`。
+- **可選依賴單獨成範圍**：第 17~20、23 項的配套元件（adb / ADBKeyboard / ripgrep / poppler / Python Office 套件 / WASM 引擎 / pwsh）歸在「可選」裡，`patch` / `install` / `all` 只問一句（預設不安裝），要安裝用 `patch 2`；不安裝也能正常使用必選功能。
 
 ## 原理簡述
 
-DSH 底層為 Linux 桌面設計，在 Android 上主要有六類水土不服：
+DSH 底層為 Linux 桌面設計，在 Android 上主要有七類水土不服：
 
 1. **檔案系統**：Android 的 f2fs 會拒絕 `link()`（回傳 `EACCES`），而儲存附件的主要路徑正是「暫存檔案 --link--> 正式檔案」。腳本分兩層處理：以 preload 攔截 `fs.link` / `fs.promises.link`，為 CJS 呼叫點提供備援（失敗時退回以 `copyFile` 複製，來源檔案保留）；對 `dsh-attachment-local` 則直接把兩處 `link()` 換成 `linkOrCopy()`，硬連結失敗時改用 `copyFile` 複製（第 15 項）——ESM 的 `import { link }` 取得的是內建模組的原函式，preload 攔截不到。
 2. **沙箱**：官方 bwrap/Landlock 後端依賴 Linux 核心能力，Android 核心不提供，腳本用 proot 做路徑級替代（`runnerCommand` 注入）。
@@ -274,6 +290,8 @@ DSH 底層為 Linux 桌面設計，在 Android 上主要有六類水土不服：
 6. **原生擴充**：DeepSeek Harness 部分能力依賴 Node 原生 addon，官方只發布桌面平台預編譯產物。腳本按「能否本機編譯」分兩條路：
     - **可編譯的**（如 `node-addon-system` 的 `flock`，套件內自帶 `src/flock.c`）：用 `clang` 直接編譯成 `system.node`，放入自建的 android-arm64 平台套件並繞過平台檢查——保留真正的原生語意，核心級檔案鎖可用。
     - **不可編譯的**（如 `node-addon-require-builtin`，原始碼未公開）：用 `--expose-internals` + 純 JS 實作替代（取得的是同一組 Node 內部模組實例）。
+
+7. **平台閘控**：DeepSeek Harness 有不少能力按 `process.platform` 或 profile 名稱閘控。CUA（`ui-cua` 的 `platform !== 'darwin' && !== 'win32'`）、本地 SenseVoice（執行階段白名單只有 darwin / linux / win）、PowerShell（`platform !== 'win32'`）在 Android 上直接沒有入口；`ui-sidebar-browser`、遙測與 `workspace-dependencies` 則按 `profileContext?.name !== 'desktop'` 只在 Electron 桌面殼啟用。腳本按官方留的口子處理：能放開的平台閘控（CUA、側欄瀏覽器）放開後**走官方契約**接入 —— 第 18 項用官方 `installCua()` 介面寫一個 Android Provider（ADB 驅動），而不是另造一套手機操控外掛；沒有平台套件可用的（SenseVoice）明確停用，受控降級到線上 ASR；官方預設如此的就照舊（PowerShell）只做可執行檢查。
 
 ## 部分問題排解
 
@@ -288,6 +306,10 @@ DSH 底層為 Linux 桌面設計，在 Android 上主要有六類水土不服：
 | 報「找不到 Termux 執行環境」 | 你在 Termux 以外的環境執行了寫入檔案類指令；`status` / `help` 仍然可用 |
 | npm 12 下 `node-pty` 重建報 `EALLOWSCRIPTS` | 使用 1.6.2 以上腳本；它會透過 `package.json` 的 `allowScripts` 重建，不再傳 `npm_config_allow_scripts` |
 | 瀏覽器顯示 `forbidden`（403） | 第 16 項沒生效；也可先把含 `?token=` 的連結手動貼到網址列開啟 |
+| CUA 報 `ANDROID_DEVICE_UNAVAILABLE` | 沒有已授權的裝置：在手機上點一次「允許 USB 偵錯」；或用 `adb connect 127.0.0.1:5555` 後再點一次 |
+| CUA 輸入中文報 `ANDROID_IME_UNAVAILABLE` | 安裝 ADBKeyboard 輸入法（`com.android.adbkeyboard/.AdbIME`）：`patch 2` 會從上游下載安裝；只輸入 ASCII 時不需要 |
+| 工作區搜尋 / `glob` 報找不到 `rg` | 第 19 項沒生效，或沒裝 ripgrep（`pkg install ripgrep`） |
+| 文件轉 PDF / 預覽報 `No usable fonts` | 第 20 項沒生效，檢查 `dsh-web-app/cordis.patch.yml` 裡 office-kit 是否帶 `fontDirectories: ['/system/fonts']`，並確認裝了 WASM 引擎與 poppler |
 
 ## 關於本專案
 

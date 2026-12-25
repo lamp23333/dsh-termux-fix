@@ -38,6 +38,7 @@
 - Android 手机 + [Termux](https://termux.dev/)。
 - 设备可用空间建议预留 1.5 GB 以上（`node-pty` 与 `flock` 要现场编译；空间不足只警告，不会中止）。
 - Node.js 版本需满足 DeepSeek Harness 的要求：v0.3.0 及以上版本要求 Node.js v24.22.3 及以上的 v24 版本，或 v26.13.1 及以上版本（不支持 v25.x）；脚本会在打补丁前读取它声明的 `engines.node` 并校验。
+- CUA、Office / PDF 转换、PowerShell（第 17~20、23 项）需要额外组件：属可选范围，`patch` / `install` / `all` 询问时答 y 或 `patch 2` 会自动一并安装，详见「备注」。
 - 可能需要使用 `termux-change-repo` 更换国内源。
 - 首次安装需联网（npm registry），可能需要使用 `npm config set registry https://registry.npmmirror.com` 更换 npm 国内源，可以使用 `npm config get registry` 验证是否更改成功。
 
@@ -128,6 +129,13 @@ dsh web
 编译期：clang make python pkg-config（缺 `ld` 时另会补装 binutils）
 ```
 
+以下组件属于可选范围：`patch` / `install` / `all` 问「是否同时安装可选依赖？」时答 y 就会自动装（也可单独 `patch 2`）；不装也不影响运行。
+
+- Android CUA（第 17、18 项）：`android-tools`（adb），设备需在手机上点一次「允许 USB 调试」；输入非 ASCII 文本还要 ADBKeyboard 输入法（`com.android.adbkeyboard/.AdbIME`，脚本运行时从上游 senzhk/ADBKeyBoard 下载并经 adb 安装、只启用不设默认）。
+- 工作区搜索（第 19 项）：`ripgrep`，提供 `$PREFIX/bin/rg`。
+- Office / PDF（第 20 项）：`poppler`、Python Office 包（pypdf / python-docx / openpyxl / python-pptx），以及 `libreoffice-kit-wasm@0.2.4`（解包约 146M，放 dsh 的 node_modules）。
+- PowerShell（第 23 项）：`dotnet-runtime-8.0` + PowerShell 7.4.22（NuGet）+ 自编 `libpsl-native.so` + `$PREFIX/bin/pwsh`；装完默认不启用 —— PowerShell 是官方 Windows 专属默认，其它平台（含 Android）一律默认 bash，要切换需自行对调 dsh 里 32 处 `process.platform` 门控。
+
 ## 备份与还原
 
 > [!IMPORTANT]
@@ -212,7 +220,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | --- | --- |
 | `status` | 显示环境状态 |
 | `doctor` | 显示环境状态详细报告 |
-| `patch` | 仅安装补丁 |
+| `patch` | 安装补丁（可带 1/2；不带参数会问是否装可选依赖） |
 | `install` | 仅安装 DeepSeek Harness |
 | `all` | 安装 DeepSeek Harness 与补丁 |
 | `channels` | 查询 DeepSeek Harness 最新版本 |
@@ -241,9 +249,16 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 14 | `dsh-attachment-local`（动态定位） | 附件目录 fsync 越权，一贴图就报 `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local`（动态定位） | Android 的 f2fs 不允许硬链接，保存附件时 `link()` 报 `EACCES`，一贴图就报 `Unable to persist attachment.` |
 | 16 | `dsh-client-connection`（动态定位） | Android 上 `dsh web` 自动打开浏览器时，Chrome 给顶层导航带 `Sec-Fetch-Site: cross-site`，登录后被 403 `forbidden` 挡住 |
+| 17 | `dsh-web-app/cua.patch.yml` | CUA 的组合被平台表达式锁在 macOS / Windows，Android 上没有任何入口；改成 Android 也启用并挂上 cua-android |
+| 18 | `@deepseek-ai/dsh-cua-android`（自建 Provider） | 官方 CUA 在 Android 上没有 Provider，读不了屏也点不了（通过 `installCua` 接口接入，ADB 驱动） |
+| 19 | `@vscode/ripgrep`（动态定位） | `@vscode/ripgrep` 找不到 `android-arm64` 平台包，`glob` / `grep` 与工作区搜索不可用（改用 Termux 的 `rg`，需 `pkg install ripgrep`） |
+| 20 | `dsh-office-kit`（配置） | Android 没有原生 LibreOffice 引擎；不改字体目录时转 PDF / 预览会报 `No usable fonts`（改用 WASM 引擎 + `/system/fonts`） |
+| 21 | `dsh-experimental-voice-input-bundle`（配置） | Android 没有 sherpa-onnx 平台包，本地 SenseVoice 加载即报错；Android 上禁用本地 Provider，保留在线 ASR |
+| 22 | `~/.dsh/profiles/web/cordis.patch.yml`（配置） | `ui-sidebar-browser` 是 Desktop 专属（web 默认禁用）；官方说明 web 可 opt-in，改为启用 |
+| 23 | `pwsh`（检查，不改文件） | PowerShell 是 Windows 默认 shell（`platform !== 'win32'` 门控）；可选范围会装 pwsh，但默认仍 bash（与 bash 共用 ctx.shell，只能二选一） |
 
 - 第 1、2 项是安装 DeepSeek Harness 前补丁。`install` 的环境准备阶段就会写 `~/.gyp/include.gypi` 与 `~/.npmrc`，否则 `node-pty` 编不过、npm 也拉不动包。
-- 第 3~16 项是安装 DeepSeek Harness 后补丁。其中第 3、8、9、11、12、13、14、15、16 项是对已有文件的修改补丁。
+- 第 3~23 项是安装 DeepSeek Harness 后补丁。其中第 3、8、9、11、12、13、14、15、16、17、19、20、21、22 项是对已有文件的修改补丁。
 - 改动前的原件集中备份到 `~/dsh-patch-backups/[YYYYmmdd-HHMMSS]/`（`lib/` 对应 DeepSeek Harness 包内、`home/` 对应 Home 目录、`abs/` 对应其它绝对路径），同一份快照内同一文件只留最早一份，快照里附 `MANIFEST.txt`（时间、DeepSeek Harness 版本、来源路径、大小、sha256）。
 
 ## 脚本特性
@@ -259,10 +274,11 @@ bash ~/apply-dsh-patches.sh uninstall --all
 - **非 Termux 可诊断**：不在 Termux 里跑时，`help` / `status` / `doctor` / `channels` 照常可用，写文件类命令会直接报错退出。
 - **范围显式、无默认**：`backup` / `uninstall` 的每个范围彼此平等，不带参数只列范围；`--yes` 也不能跳过数据销毁确认（删会话数据必须手输 `PURGE`）。
 - **跟随官方数据根**：`status`、补丁 7、`backup`、`uninstall` 统一按 `${DSH_HOME:-~/.dsh}` 解析，不硬编码 `~/.dsh`。
+- **可选依赖单独成范围**：第 17~20、23 项的配套组件（adb / ADBKeyboard / ripgrep / poppler / Python Office 包 / WASM 引擎 / pwsh）归在「可选」里，`patch` / `install` / `all` 只问一句（默认不装），要装用 `patch 2`；不装也能正常用必选功能。
 
 ## 原理简述
 
-DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
+DSH 底层为 Linux 桌面设计，在 Android 上主要有七类水土不服：
 
 1. **文件系统**：Android 的 f2fs 拒绝 `link()`（返回 `EACCES`），而保存附件的主路径正是「临时文件 --link--> 正式文件」。脚本分两层处理：preload 劫持 `fs.link` / `fs.promises.link` 给 CJS 调用点兜底（失败时退化为 `copyFile` 复制，源文件保留）；对 `dsh-attachment-local` 则直接把两处 `link()` 换成 `linkOrCopy()`，硬链接失败时用 `copyFile` 复制（补丁 15）——ESM 的 `import { link }` 拿的是内置模块原函数，preload 改不到它。
 2. **沙箱**：官方 bwrap/Landlock 后端依赖 Linux 内核能力，Android 内核不提供，脚本用 proot 做路径级替代（`runnerCommand` 注入）。
@@ -274,6 +290,8 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 6. **原生扩展**：DeepSeek Harness 部分能力依赖 Node 原生 addon，官方只发布桌面平台预编译产物。脚本按「能否本地编译」分两条路：
     - **可编译的**（如 `node-addon-system` 的 `flock`，包内自带 `src/flock.c`）：用 `clang` 现场编译成 `system.node`，放入自建的 android-arm64 平台包并放开平台守卫——保留真原生语义，内核级文件锁可用。
     - **不可编译的**（如 `node-addon-require-builtin`，源码未公开）：用 `--expose-internals` + 纯 JS 实现替代（拿到的是同一批 Node 内部模块实例）。
+
+7. **平台门控**：DeepSeek Harness 有不少能力按 `process.platform` 或 profile 名门控。CUA（`ui-cua` 的 `platform !== 'darwin' && !== 'win32'`）、本地 SenseVoice（运行时白名单只有 darwin / linux / win）、PowerShell（`platform !== 'win32'`）在 Android 上直接没有入口；`ui-sidebar-browser`、遥测与 `workspace-dependencies` 则按 `profileContext?.name !== 'desktop'` 只在 Electron 桌面壳启用。脚本按官方留的口子处理：能放开的平台门（CUA、侧栏浏览器）放开后**走官方契约**接入 —— 第 18 项用官方 `installCua()` 接口写一个 Android Provider（ADB 驱动），而不是另造一套手机操控插件；没有平台包可用的（SenseVoice）显式禁用，受控降级到在线 ASR；官方默认那样就那样的（PowerShell）只做可执行检查。
 
 ## 部分问题排查
 
@@ -288,6 +306,10 @@ DSH 底层为 Linux 桌面设计，在 Android 上主要有六类水土不服：
 | 报「找不到 Termux 运行环境」 | 你在非 Termux 里跑了写文件类命令；`status` / `help` 仍然可用 |
 | npm 12 下 `node-pty` 重建报 `EALLOWSCRIPTS` | 使用 1.6.2 及以上脚本；它会通过 `package.json` 的 `allowScripts` 重建，不再传 `npm_config_allow_scripts` |
 | 浏览器显示 `forbidden`（403） | 第 16 项没生效；也可先把带 `?token=` 的链接手动粘贴到地址栏打开 |
+| CUA 报 `ANDROID_DEVICE_UNAVAILABLE` | 没有已授权的设备：在手机上点一次「允许 USB 调试」；或用 `adb connect 127.0.0.1:5555` 后再点一次 |
+| CUA 输入中文报 `ANDROID_IME_UNAVAILABLE` | 装 ADBKeyboard 输入法（`com.android.adbkeyboard/.AdbIME`）：`patch 2` 会从上游下载安装；只输 ASCII 时不需要 |
+| 工作区搜索 / `glob` 报找不到 `rg` | 第 19 项没生效，或没装 ripgrep（`pkg install ripgrep`） |
+| 文档转 PDF / 预览报 `No usable fonts` | 第 20 项没生效，检查 `dsh-web-app/cordis.patch.yml` 里 office-kit 是否带 `fontDirectories: ['/system/fonts']`，并确认装了 WASM 引擎与 poppler |
 
 ## 关于本项目
 
