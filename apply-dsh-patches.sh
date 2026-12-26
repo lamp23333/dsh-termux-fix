@@ -1,4 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# 说明：下列几类是故意写法：SC2004（$ 算术变量冗余）SC2005（echo $(…）SC2009（grep ps）SC2015（A&&B||C）SC2016（单引号意图字面）SC2088（提示文字里的 ~）
+# shellcheck disable=SC2004,SC2005,SC2009,SC2015,SC2016,SC2088
 # ============================================================================
 # apply-dsh-patches.sh —— Termux 部署 DeepSeek Harness (dsh) 一键补丁
 #
@@ -11,7 +14,7 @@
 # 代码拆进 lib/runner-launch-<hash>.js 这类哈希命名的 chunk（hash 每次发版都
 # 变），写死路径必然失效。sed 同时兼容单引号 / 双引号两种写法。
 #
-# 覆盖 16 项必选修复：
+# 覆盖 23 项必选修复：
 #   1. ~/.gyp/include.gypi          —— node-pty 编译的 android_ndk_path
 #   2. ~/.npmrc                     —— npm 镜像（npmmirror + foreground-scripts）
 #   3. ~/.bashrc                    —— PATH 含 ~/bin（dsh 命令可找到）
@@ -28,6 +31,18 @@
 #  14. dsh-attachment-local         —— Android 附件目录 fsync 权限容错（贴图发不出去）
 #  15. dsh-attachment-local         —— Android 禁硬链接：link 失败退回本机复制（贴图发不出去）
 #  16. dsh-client-connection        —— Android 外部 intent 顶层导航（cross-site navigate）放行
+#  17. cua.patch.yml                —— Android 放开 CUA 平台门，并挂上 cua-android provider
+#  18. dsh-cua-android              —— 自建 Android CUA Provider（官方 installCua 接口 + ADB）
+#  19. @vscode/ripgrep              —— Android 改用 Termux 的 ripgrep（pkg install ripgrep）
+#  20. dsh-office-kit               —— Android 无原生 LibreOffice 引擎：WASM 引擎 + /system/fonts
+#  21. voice-input-bundle           —— Android 禁用本地 SenseVoice（受控降级，留在线 ASR）
+#  22. ui-sidebar-browser           —— 放开 web 默认关闭的侧栏浏览器
+#  23. pwsh                         —— 检查 pwsh 可执行（默认仍 bash）
+# 可选依赖（不在必选 1~23 项里；`patch 2` 或询问时答 y 才装，不装也能跑）：
+#   a android-tools(adb)   b ripgrep   c poppler   d Python Office 包
+#   e libreoffice-kit-wasm f pwsh      g ADBKeyboard 输入法
+# 其中 g 的 apk 不随脚本分发：运行时从上游 senzhk/ADBKeyBoard（GPL-2.0）下载安装，
+#   https://github.com/senzhk/ADBKeyBoard（v2.5-dev）
 # ============================================================================
 
 # ---- 环境定位 --------------------------------------------------------------
@@ -257,7 +272,6 @@ CMD="${1:-help}"
 [ $# -gt 0 ] && shift
 ARGS=("$@")
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 NS_ROOT="$DSH_NM/@deepseek-ai/node-addon-system"
 
 # 颜色（仅终端输出时启用，重定向到文件/管道自动关掉）
@@ -457,7 +471,7 @@ usage() {
 命令
   status        显示环境状态
   doctor        显示环境状态详细报告
-  patch         仅安装补丁
+  patch         安装补丁（不带参数会问是否装可选依赖）
   install       仅安装 DeepSeek Harness
   all           安装 DeepSeek Harness 与补丁
   channels      查询 DeepSeek Harness 最新版本
@@ -472,9 +486,16 @@ usage() {
   --alpha       安装 alpha 频道的最新版本
   --ver=X.Y.Z   安装指定版本
   --scripts     尝试全量 install scripts（失败回退）
-  -y, --yes     不弹出询问
+  -y, --yes     不弹出询问（可选依赖也按不装）
+  说明          安装开始时会先问一句是否装可选依赖（默认不装）
 
-2. 适用于 backup（每项平等，无默认；不带参数只列范围）
+2. 适用于 patch（两级：必选 = 补丁项 1~23；可选 = 配套依赖）
+  <无参数>      列范围并询问是否装可选依赖（默认不装），随后装必选
+  1, --base     只装必选补丁（不询问、不装可选依赖）
+  2, --optional 必选补丁 + 可选依赖（不询问）
+  --list        列出必选 / 可选范围
+
+3. 适用于 backup（每项平等，无默认；不带参数只列范围）
   --sessions    1  会话数据（sessions / attachments / storages）
   --settings    2  设置与身份（凭据、界面设置、插件清单与 lock）
   --patches     3  补丁产物（~/bin/dsh 等 + 配置文件里的那几行）
@@ -484,7 +505,7 @@ usage() {
   --dest=路径   指定输出目录（默认 ~/dsh-backups）
   --list        列出可备份项与大小
 
-3. 适用于 uninstall（每项平等，无默认；不带参数只列范围）
+4. 适用于 uninstall（每项平等，无默认；不带参数只列范围）
   固定执行顺序：插件 → 本体 → 补丁 → 配置 → 残留 → 插件状态 → 会话数据
   --plugins     1  卸载插件（dsh plugin --profile <p> remove <包>）
   --dsh         2  卸载本体（npm uninstall -g）
@@ -499,10 +520,10 @@ usage() {
   --list        列出卸载范围
   --yes         不询问常规确认（--data / --all 仍要输 PURGE）
 
-4. 适用于 patch / install / all / backup / uninstall / restore
+5. 适用于 patch / install / all / backup / uninstall / restore
   --dry-run     模拟运行
 
-5. 适用于 restore（不带参数列出快照）
+6. 适用于 restore（不带参数列出快照）
   <快照>          回滚该快照里的全部文件
   --only=文本     只回滚相对路径包含该文本的文件（例：--only=index.js）
   备份位置        ~/dsh-patch-backups/<YYYYmmdd-HHMMSS>/（lib/ home/ ...）
@@ -616,6 +637,13 @@ patch_scan() {
   _pc "require-builtin（JS 实现）"                     grep -rq "js-expose-internals" "$DSH_NM/node-addon-require-builtin"
   _pc "attachment-local（附件 fsync 权限容错）"        grep -rq "dsh-android-sync-guard" "$DSH_NM/@deepseek-ai/dsh-attachment-local/lib"
   _pc "attachment-local（硬链接退回复制）"              grep -rq "dsh-android-link-guard" "$DSH_NM/@deepseek-ai/dsh-attachment-local/lib"
+  _pc "cua.patch.yml（cua-android 已挂载）"             grep -q "dsh-cua-android" "$DSH_NM/@deepseek-ai/dsh-web-app/cua.patch.yml"
+  _pc "dsh-cua-android（Android CUA Provider）"        test -f "$DSH_NM/@deepseek-ai/dsh-cua-android/lib/index.js"
+  _pc "ripgrep（android → Termux rg）"                grep -q "dsh-android-rg" "$DSH_NM/@vscode/ripgrep/lib/index.js"
+  _pc "office-kit（android /system/fonts）"             grep -q "fontDirectories" "$DSH_NM/@deepseek-ai/dsh-web-app/cordis.patch.yml"
+  _pc "voice-input（android 禁 sensevoice）"           grep -q "dsh-android-sensevoice" "$DSH_NM/@deepseek-ai/dsh-experimental-voice-input-bundle/cordis.patch.yml"
+  _pc "ui-sidebar-browser（web 启用）"                  grep -q "ui-sidebar-browser" "$DSH_DATA/profiles/web/cordis.patch.yml"
+  _pc "pwsh（android 可执行）"                          test -x "$PREFIX/bin/pwsh"
   if [ -d "$NS_ROOT" ]; then
     _pc "flock android（产物 + 可获锁）"               node "$HOME_DIR/dsh-flock-check.mjs" "$NS_ROOT"
   fi
@@ -935,6 +963,7 @@ NEXT=0
 ALPHA=0
 SCRIPTS=0
 ASSUME_YES=0
+OPT_DEPS=0
 DRY_RUN=0
 
 say()    { echo; bar; echo " $*"; bar; }
@@ -975,8 +1004,12 @@ cmd_install() {
   dry_banner
   STEPS=2
   say "DeepSeek Harness 安装程序"
+  ask_optional_deps brief
   phase1
   phase2
+  if [ "$OPT_DEPS" -eq 1 ]; then
+    cmd_optional_deps || warn "可选依赖没有全部装上（不影响 dsh 本体）"
+  fi
   if [ "$DRY_RUN" -eq 1 ]; then
     return 0
   fi
@@ -991,8 +1024,12 @@ cmd_all() {
   dry_banner
   STEPS=3
   say "DeepSeek Harness 安装程序"
+  ask_optional_deps brief
   phase1
   phase2
+  if [ "$OPT_DEPS" -eq 1 ]; then
+    cmd_optional_deps || warn "可选依赖没有全部装上，继续装必选补丁"
+  fi
   echo
   cmd_patch_checked
 }
@@ -1399,7 +1436,7 @@ d_cp()   { if _dry; then d_log "cp $1 → ${*: -1}  $(d_feas_r "$1")"; _d_mark "
 d_sed()  { if _dry; then d_log "sed -i ${*: -1}  $(d_feas_f "${*: -1}")"; else sed -i "$@"; fi }
 d_chmod(){ if _dry; then d_log "chmod $*  $(d_feas_f "${*: -1}")"; else chmod "$@"; fi }
 d_npm()  { if _dry; then d_log "npm $*  $(tagwarn "需联网 / 会改 node_modules")"; else npm "$@"; fi }
-d_rm()   { local opts="" f; for f in "$@"; do case "$f" in -*) opts="$opts $f" ;; *) if _dry; then d_log "rm$opts $f  $(d_feas_r "$f")"; else rm $opts "$f"; fi ;; esac; done }
+d_rm()   { local -a opts=(); local f; for f in "$@"; do case "$f" in -*) opts+=("$f") ;; *) if _dry; then d_log "rm ${opts[*]} $f  $(d_feas_r "$f")"; else rm "${opts[@]}" "$f"; fi ;; esac; done }
 d_tar()  { local out="$1" dir="$2"; shift 2; if _dry; then d_log "tar czf $out（$*）  $(d_feas_w "$out")"; _d_mark "$out"; else tar czf "$out" -C "$dir" "$@" 2>/dev/null; fi }
 # 把刚写入文件里的 __PREFIX__ / __HOME__ 换成实际路径（支持非默认安装位置）
 _fill_paths() { # $1=文件
@@ -1412,16 +1449,81 @@ _fill_paths() { # $1=文件
   fi
 }
 # 打完补丁后根据返回码给结论（all 调用）
-cmd_patch() {   # patch [--dry-run]
+cmd_patch() {   # patch [1|2] [--base|--optional] [--list] [--dry-run]
   DRY_RUN=0
-  local a
+  local OPT=0 LIST_ONLY=0 SCOPE_GIVEN=0 a
   for a in "$@"; do
     case "$a" in
       --dry-run) DRY_RUN=1 ;;
-      *) echo; echo "  [FAIL] patch 只接受 --dry-run，收到：$a"; echo "        用法：bash ~/apply-dsh-patches.sh patch [--dry-run]"; exit 1 ;;
+      1|--base) OPT=0; SCOPE_GIVEN=1 ;;
+      2|--optional|--with-optional) OPT=1; SCOPE_GIVEN=1 ;;
+      --list) LIST_ONLY=1 ;;
+      *) echo; echo "  [FAIL] patch 不识别：$a"; echo "        可用：编号 1~2 或 --base / --optional / --list / --dry-run"; echo "        用法：bash ~/apply-dsh-patches.sh patch [1|2] [--dry-run]"; exit 1 ;;
     esac
   done
+
+  # 范围页：--list 与不带参数时都会先列出来
+  _patch_scope() {
+    say "dsh-termux-fix 补丁范围"
+    _bl() { printf '  [%s] %s\n' "$1" "$2"; }
+    _ln() { emit_info "      " "$1"; }
+    _bl 1 "必选：补丁项 1~23（每次都会装）"
+    _ln "1  ~/.gyp/include.gypi：node-pty 编译参数（android_ndk_path）"
+    _ln "2  ~/.npmrc：npm 镜像源"
+    _ln "3  ~/.bashrc：PATH 补 ~/bin"
+    _ln "4  ~/dsh-link-fix.js：硬链接失败时改复制"
+    _ln "5  ~/bin/dsh：包装器（--expose-internals + 权限模式）"
+    _ln "6  ~/bin/bwrap-proot：沙箱 runner（bwrap 不可用转 proot）"
+    _ln "7  profiles/*/cordis.patch.yml：注 sandbox runnerCommand"
+    _ln "8  dsh-subprocess-local：放行 android 平台检测"
+    _ln "9  dsh-terminal-bash：shellPath 默认值"
+    _ln "10 @img/sharp-wasm32：sharp WASM 兜底"
+    _ln "11 auth-token：SameSite 改 Lax"
+    _ln "12 node-addon-require-builtin：纯 JS 兜底"
+    _ln "13 node-addon-system：flock 本地编译"
+    _ln "14 dsh-attachment-local：目录 fsync 容错"
+    _ln "15 dsh-attachment-local：硬链接失败改复制"
+    _ln "16 dsh-client-connection：放行 Android 顶层导航"
+    _ln "17 dsh-web-app/cua.patch.yml：放开 CUA 的 android 门"
+    _ln "18 @deepseek-ai/dsh-cua-android：自建 Android CUA Provider（ADB）"
+    _ln "19 @vscode/ripgrep：回退 Termux 的 rg"
+    _ln "20 dsh-office-kit：字体目录 /system/fonts"
+    _ln "21 voice-input-bundle：Android 禁用本地 SenseVoice"
+    _ln "22 profiles/*/cordis.patch.yml：启用 ui-sidebar-browser"
+    _ln "23 pwsh：只检查可执行（默认不启用）"
+    _ln "快捷：patch 1    或  --base"
+    echo
+
+    _bl 2 "可选：配套依赖 7 项（全部自动装；体积大 / 要联网 / 动设备）"
+    _ln "a android-tools：adb，CUA（第 17/18 项）的通道"
+    _ln "b ripgrep：rg，第 19 项的后端"
+    _ln "c poppler：pdftoppm，第 20 项的 PDF 渲染"
+    _ln "d Python Office 包：pypdf python-docx openpyxl python-pptx"
+    _ln "e libreoffice-kit-wasm 0.2.4：Office 引擎，解包约 146M（进 dsh 的 node_modules）"
+    _ln "f pwsh：dotnet-runtime-8.0 + PowerShell 7.4.22（NuGet）+ 自编 libpsl-native.so"
+    _ln "g ADBKeyboard 输入法：从上游下载 apk，经 adb install + ime enable（不设默认）"
+    _ln "快捷：patch 2    或  --optional"
+    echo
+  }
+
+  if [ "$LIST_ONLY" -eq 1 ]; then
+    _patch_scope
+    emit_info "  " "不带参数 = 先列这份范围，再问一句是否装可选依赖（默认不装）"
+    emit_info "  " "必选永远会装；可选依赖可重跑，随时能 patch 2 补装"
+    return 0
+  fi
+
+  # 没给范围（1/2） → 先列范围，再问一句（默认不安装可选依赖）
+  if [ "$SCOPE_GIVEN" -eq 0 ]; then
+    _patch_scope
+    ask_optional_deps
+    OPT=$OPT_DEPS
+  fi
+
   dry_banner
+  if [ "$OPT" -eq 1 ]; then
+    cmd_optional_deps || warn "可选依赖没有全部装上，继续装必选补丁"
+  fi
   run_patches
 }
 
@@ -1445,7 +1547,223 @@ cmd_patch_checked() {
   fi
 }
 
+ask_optional_deps() {   # $1=brief 时先打一行可选简介；结果放全局 OPT_DEPS
+  local brief="${1:-}"
+  OPT_DEPS=0
+  if [ "$brief" = "brief" ]; then
+    emit_info "  " "1 必选：补丁项 23 项（每次都会装）"
+    emit_info "  " "2 可选：配套依赖 7 项（全部自动装）"
+    emit_info "      " "a android-tools：CUA 操控的 adb 通道"
+    emit_info "      " "b ripgrep：工作区搜索"
+    emit_info "      " "c poppler：Office 转 PDF 的渲染"
+    emit_info "      " "d Python Office 包：Office 文档读写"
+    emit_info "      " "e libreoffice-kit-wasm：Office 转换的 WASM 引擎，约 146M"
+    emit_info "      " "f pwsh：PowerShell 工具（dotnet + NuGet + 自编 libpsl-native.so）"
+    emit_info "      " "g ADBKeyboard 输入法：CUA 输入中文（上游下载，走 adb install）"
+  fi
+  if _dry; then
+    if [ "$brief" = "brief" ]; then info "（模拟）可选依赖按默认不装"
+    else info "（模拟）可选依赖按默认不装（要一起模拟：patch --dry-run 2）"; fi
+  elif [ "${ASSUME_YES:-0}" -eq 1 ]; then
+    info "已加 -y：可选依赖按默认不装（要装请用：patch 2）"
+  elif [ ! -t 0 ]; then
+    info "非交互输入：可选依赖按默认不装（要装请用：patch 2）"
+  else
+    local ans=""
+    printf ' 是否同时安装可选依赖？[y/N]：'
+    read -r ans || ans=""
+    case "$ans" in
+      y|Y|yes|YES) OPT_DEPS=1 ;;
+      *) OPT_DEPS=0 ;;
+    esac
+  fi
+}
 
+cmd_optional_deps() {   # patch 的可选范围：7 项（a~g）全自动装
+  say "dsh-termux-fix 可选依赖"
+  local n=0 TOT=7 BAD=0
+  emit_info "  " "只装可选能力的配件；已装的跳过，失败也不影响必选补丁与 dsh 启动"
+
+  # 1/7 adb —— CUA（第 17/18 项）的通道
+  log "$((++n))/$TOT pkg install android-tools（adb，CUA 通道）"
+  if have adb; then ok "adb 已存在（跳过）"
+  elif _dry; then d_log "pkg install -y android-tools"
+  elif DEBIAN_FRONTEND=noninteractive pkg install -y android-tools; then ok "android-tools 已安装"
+  else fail "android-tools 安装失败（提示 Unable to locate package 时先 pkg update）"; BAD=$((BAD+1))
+  fi
+
+  # 2/7 ripgrep —— 第 19 项的后端
+  log "$((++n))/$TOT pkg install ripgrep（第 19 项的 rg）"
+  if have rg; then ok "rg 已存在（跳过）"
+  elif _dry; then d_log "pkg install -y ripgrep"
+  elif DEBIAN_FRONTEND=noninteractive pkg install -y ripgrep; then ok "ripgrep 已安装"
+  else fail "ripgrep 安装失败（先 pkg update 再试）"; BAD=$((BAD+1))
+  fi
+
+  # 3/7 poppler —— 第 20 项的 PDF 渲染
+  log "$((++n))/$TOT pkg install poppler（pdftoppm，第 20 项）"
+  if have pdftoppm; then ok "pdftoppm 已存在（跳过）"
+  elif _dry; then d_log "pkg install -y poppler"
+  elif DEBIAN_FRONTEND=noninteractive pkg install -y poppler; then ok "poppler 已安装"
+  else fail "poppler 安装失败（先 pkg update 再试）"; BAD=$((BAD+1))
+  fi
+
+  # 4/7 Python Office 包 —— 第 20 项的读写库
+  log "$((++n))/$TOT pip install pypdf / python-docx / openpyxl / python-pptx"
+  if python3 -c 'import pypdf, docx, openpyxl, pptx' >/dev/null 2>&1; then
+    ok "Python Office 包已存在（跳过）"
+  elif _dry; then
+    d_log "pip install --break-system-packages pypdf python-docx openpyxl python-pptx"
+  elif python3 -m pip install --break-system-packages pypdf python-docx openpyxl python-pptx; then
+    ok "Python Office 包已安装"
+  else fail "Python Office 包安装失败（检查网络 / pip）"; BAD=$((BAD+1))
+  fi
+
+  # 5/7 LibreOffice WASM 引擎 —— 第 20 项的后端（只解包到 dsh 的 node_modules，不进系统）
+  log "$((++n))/$TOT npm pack @deepseek-ai/libreoffice-kit-wasm@0.2.4（Office 引擎，解包约 146M）"
+  local W="$DSH_NM/@deepseek-ai/libreoffice-kit-wasm"
+  if [ -d "$W/assets" ]; then ok "libreoffice-kit-wasm 已存在（跳过）"
+  elif [ ! -d "$DSH_NM/@deepseek-ai" ]; then skip "dsh 未安装：先 install（或 all）再回来装可选依赖"
+  elif _dry; then d_log "npm pack @deepseek-ai/libreoffice-kit-wasm@0.2.4 → 解包到 $W"
+  else
+    local tmpd=""
+    tmpd="$(mktemp -d "$HOME_DIR/.dsh-wasm-pack.XXXXXX" 2>/dev/null)" || tmpd=""
+    if [ -z "$tmpd" ]; then fail "无法建临时目录（$HOME_DIR）"; BAD=$((BAD+1))
+    elif ( cd "$tmpd" && npm pack @deepseek-ai/libreoffice-kit-wasm@0.2.4 >/dev/null 2>&1 \
+           && tar -xzf ./*.tgz && rm -rf "$W" && mv package "$W" ); then
+      ok "libreoffice-kit-wasm 已解包（146M）"
+    else fail "libreoffice-kit-wasm 解包失败（检查 npm registry / 磁盘空间）"; BAD=$((BAD+1))
+    fi
+    rm -rf "$tmpd"
+  fi
+
+  # 6/7 pwsh —— dotnet runtime + PowerShell 7.4.22（NuGet）+ 自编 libpsl-native.so
+  log "$((++n))/$TOT 安装 pwsh（dotnet + PowerShell 7.4.22 + libpsl-native.so）"
+  local PSD="$HOME_DIR/pwsh" PSBAD=0
+  if [ -x "$PREFIX_DIR/bin/pwsh" ] && [ -f "$PSD/pwsh.dll" ] && [ -f "$PSD/libpsl-native.so" ]; then
+    ok "pwsh 已可用（跳过）"
+  elif _dry; then
+    d_log "pkg install dotnet-host-8.0 dotnet-runtime-8.0；NuGet 取 PowerShell 7.4.22 的 unix 到 ~/pwsh；cmake 编 libpsl-native.so；写 $PREFIX_DIR/bin/pwsh"
+  else
+    # 6.1 dotnet runtime
+    if have dotnet; then ok "dotnet 已存在（跳过）"
+    elif DEBIAN_FRONTEND=noninteractive pkg install -y dotnet-host-8.0 dotnet-runtime-8.0; then ok "dotnet-runtime-8.0 已安装"
+    else fail "dotnet 安装失败（pkg install dotnet-runtime-8.0）"; PSBAD=1
+    fi
+    # 6.2 PowerShell 本体（NuGet 包的 tools/net8.0/any/unix）
+    if [ -f "$PSD/pwsh.dll" ]; then ok "~/pwsh 已存在（跳过）"
+    else
+      local pdtmp=""
+      pdtmp="$(mktemp -d "$HOME_DIR/.ps-pack.XXXXXX" 2>/dev/null)" || pdtmp=""
+      if [ -z "$pdtmp" ]; then fail "无法建临时目录（$HOME_DIR）"; PSBAD=1
+      elif ( cd "$pdtmp" \
+             && curl -fsSL --max-time 900 -o ps.nupkg "https://www.nuget.org/api/v2/package/powershell/7.4.22" \
+             && unzip -q ps.nupkg 'tools/net8.0/any/unix/*' -d x \
+             && rm -rf "$PSD" && mkdir -p "$PSD" && cp -R x/tools/net8.0/any/unix/. "$PSD/" ); then
+        ok "PowerShell 7.4.22 已解到 ~/pwsh"
+      else fail "PowerShell 下载/解包失败（检查到 nuget.org 的网络）"; PSBAD=1
+      fi
+      rm -rf "$pdtmp"
+    fi
+    # 6.3 libpsl-native.so（Termux 是 bionic，官方 linux-arm64 的 .so 用不了，得现编）
+    if [ -f "$PSD/libpsl-native.so" ]; then ok "libpsl-native.so 已存在（跳过）"
+    elif ! have cmake || ! have clang; then fail "缺 cmake / clang，libpsl-native.so 编不了（先 pkg install cmake clang）"; PSBAD=1
+    else
+      local PSL="$HOME_DIR/psl"
+      if [ ! -f "$PSL/CMakeLists.txt" ]; then
+        local psltmp=""
+        psltmp="$(mktemp -d "$HOME_DIR/.psl-src.XXXXXX" 2>/dev/null)" || psltmp=""
+        if [ -z "$psltmp" ]; then fail "无法建临时目录（$HOME_DIR）"; PSBAD=1
+        elif ( cd "$psltmp" \
+               && curl -fsSL --max-time 600 -o psl.tgz "https://codeload.github.com/PowerShell/PowerShell-Native/tar.gz/refs/tags/v7.4.0" \
+               && tar -xzf psl.tgz \
+               && mkdir -p "$PSL" && cp -R PowerShell-Native-7.4.0/. "$PSL/" ); then
+          ok "PowerShell-Native v7.4.0 源码已到 ~/psl"
+        else fail "PowerShell-Native 源码下载失败（codeload.github.com）"; PSBAD=1
+        fi
+        rm -rf "$psltmp"
+      fi
+      if [ "$PSBAD" -eq 0 ]; then
+        if ( mkdir -p "$PSL/build" && cd "$PSL/build" && cmake .. >/dev/null 2>&1 && make -j2 >/dev/null 2>&1 \
+             && cp "$HOME_DIR/powershell-unix/libpsl-native.so" "$PSD/libpsl-native.so" ); then
+          ok "libpsl-native.so 已编译（bionic 版）"
+        else fail "libpsl-native.so 编译失败（看 ~/psl/build 下的报错）"; PSBAD=1
+        fi
+      fi
+    fi
+    # 6.4 wrapper + 自测
+    if [ "$PSBAD" -eq 0 ]; then
+      { printf '#!%s/bin/bash\n' "$PREFIX_DIR"
+        printf 'exec %s/bin/dotnet %s/pwsh/pwsh.dll "$@"\n' "$PREFIX_DIR" "$HOME_DIR"; } > "$PREFIX_DIR/bin/pwsh"
+      chmod 755 "$PREFIX_DIR/bin/pwsh"
+      if "$PREFIX_DIR/bin/pwsh" -NoProfile -Command "1+1" >/dev/null 2>&1; then
+        ok "pwsh 可运行（默认不启用：与 bash 共用 ctx.shell）"
+      else
+        warn "pwsh 写好了但自测没通过（dotnet / libpsl-native.so 可能有问题）"; PSBAD=1
+      fi
+    fi
+    [ "$PSBAD" -eq 1 ] && BAD=$((BAD+1))
+  fi
+
+  # 7/7 ADBKeyboard 输入法 —— CUA 打非 ASCII 文本用（运行时从上游下载，脚本不分发该 apk）
+  log "$((++n))/$TOT 安装 ADBKeyboard 输入法（CUA 输入中文）"
+  if ! have adb; then skip "没有 adb：先装 android-tools（本范围第 1 项）再重跑"
+  elif _dry; then d_log "从上游下载 ADBKeyboard.apk → adb install -r → ime enable（不设默认）"
+  else
+    local kbser=""
+    kbser="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')"
+    if [ -z "$kbser" ]; then
+      adb connect 127.0.0.1:5555 >/dev/null 2>&1
+      sleep 1
+      kbser="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')"
+    fi
+    if [ -z "$kbser" ]; then fail "adb 没有已授权的设备（在手机上点一次「允许 USB 调试」后重跑）"; BAD=$((BAD+1))
+    elif adb -s "$kbser" shell pm list packages 2>/dev/null | grep -q 'com\.android\.adbkeyboard'; then
+      ok "ADBKeyboard 已安装（跳过安装）"
+      adb -s "$kbser" shell ime enable com.android.adbkeyboard/.AdbIME >/dev/null 2>&1 || true
+    else
+      local kbtmp="" kbapk="" kbsrc=""
+      kbtmp="$(mktemp -d "$HOME_DIR/.adbkb.XXXXXX" 2>/dev/null)" || kbtmp=""
+      if [ -z "$kbtmp" ]; then fail "无法建临时目录（$HOME_DIR）"; BAD=$((BAD+1))
+      else
+        kbapk="$kbtmp/adbkeyboard.apk"
+        # 上游（senzhk/ADBKeyBoard v2.5-dev）三个来源依次试：raw → release → api
+        for kbsrc in \
+          "https://raw.githubusercontent.com/senzhk/ADBKeyBoard/v2.5-dev/ADBKeyboard.apk" \
+          "https://github.com/senzhk/ADBKeyBoard/releases/download/v2.5-dev/keyboardservice-debug.apk" \
+          "https://api.github.com/repos/senzhk/ADBKeyBoard/contents/ADBKeyboard.apk?ref=v2.5-dev"; do
+          case "$kbsrc" in
+            *api.github.com*) curl -fsSL --max-time 120 -H "Accept: application/vnd.github.raw" -o "$kbapk" "$kbsrc" 2>/dev/null ;;
+            *) curl -fsSL --max-time 120 -o "$kbapk" "$kbsrc" 2>/dev/null ;;
+          esac
+          if [ -s "$kbapk" ] && [ "$(head -c 2 "$kbapk")" = "PK" ]; then break; fi
+          : > "$kbapk"
+        done
+        if [ ! -s "$kbapk" ]; then fail "从上游下载 ADBKeyboard.apk 失败（三个来源都不可达，检查网络后重跑）"; BAD=$((BAD+1))
+        elif adb -s "$kbser" install -r "$kbapk" >/dev/null 2>&1; then
+          ok "ADBKeyboard 已安装（来自上游）"
+          if adb -s "$kbser" shell ime enable com.android.adbkeyboard/.AdbIME >/dev/null 2>&1; then
+            ok "已在系统里启用该输入法（不设默认，CUA 用时临时切）"
+          else
+            warn "已安装，但 ime enable 没成功（可在系统设置里手动启用）"
+          fi
+        else
+          fail "adb install 失败（若提示 INSTALL_FAILED_UPDATE_INCOMPATIBLE：先 adb uninstall com.android.adbkeyboard 后重跑）"; BAD=$((BAD+1))
+        fi
+        rm -rf "$kbtmp"
+      fi
+    fi
+  fi
+
+  echo
+  emit_info "  " "说明：pwsh 装完默认仍不启用（与 bash 共用 ctx.shell）"
+  emit_info "  " "      ADBKeyboard 只 ime enable，不设默认输入法；安装时需 adb 已授权"
+  if [ "$BAD" -gt 0 ]; then
+    warn "可选依赖有 $BAD 项没装上（不影响必选补丁与 dsh 启动）"
+    return 1
+  fi
+  ok "可选依赖齐了"
+}
 
 run_patches() {   # $1=stage 时作为「步骤 3 / 3」子标题
   if [ "${1:-}" = "stage" ]; then
@@ -1490,7 +1808,7 @@ fi
 echo ""
 
 # ---------- 1. gyp：node-pty 编译的 android_ndk_path ----------
-log "1/16 写入 ~/.gyp/include.gypi (node-pty 编译修复)"
+log "1/23 写入 ~/.gyp/include.gypi (node-pty 编译修复)"
 d_mkdir "$HOME_DIR/.gyp"
 if grep -q "android_ndk_path" "$HOME_DIR/.gyp/include.gypi" 2>/dev/null; then
   ok "~/.gyp/include.gypi（已存在，跳过）"
@@ -1500,14 +1818,14 @@ else
 fi
 
 # ---------- 2. npm 镜像 ----------
-log "2/16 配置 ~/.npmrc (npmmirror 镜像)"
+log "2/23 配置 ~/.npmrc (npmmirror 镜像)"
 d_touch "$HOME_DIR/.npmrc"
 grep -q '^registry=' "$HOME_DIR/.npmrc" 2>/dev/null || d_echoapp "$HOME_DIR/.npmrc" 'registry=https://registry.npmmirror.com'
 grep -q '^foreground-scripts=' "$HOME_DIR/.npmrc" 2>/dev/null || d_echoapp "$HOME_DIR/.npmrc" 'foreground-scripts=true'
 ok "~/.npmrc"
 
 # ---------- 3. PATH ----------
-log "3/16 配置 ~/.bashrc (PATH 含 ~/bin)"
+log "3/23 配置 ~/.bashrc (PATH 含 ~/bin)"
 d_touch "$HOME_DIR/.bashrc"
 # 仅清理会导致 HMR 报错的历史 NODE_OPTIONS，保留你自己设置的其它 NODE_OPTIONS
 # 只在真要改动时备份（有历史 NODE_OPTIONS 行，或还没写 PATH）
@@ -1520,7 +1838,7 @@ grep -q 'HOME/bin' "$HOME_DIR/.bashrc" 2>/dev/null || d_echoapp "$HOME_DIR/.bash
 ok "~/.bashrc"
 
 # ---------- 4. fs.link fallback preload ----------
-log "4/16  写入 ~/dsh-link-fix.js (f2fs 硬链接 fallback：复制)"
+log "4/23  写入 ~/dsh-link-fix.js (f2fs 硬链接 fallback：复制)"
 d_out "$HOME_DIR/dsh-link-fix.js" <<'EOF'
 'use strict';
 const fs = require('fs');
@@ -1600,7 +1918,7 @@ EOF
 ok "~/dsh-link-fix.js"
 
 # ---------- 5. wrapper ----------
-log "5/16 写入 ~/bin/dsh (--expose-internals + preload + 权限模式)"
+log "5/23 写入 ~/bin/dsh (--expose-internals + preload + 权限模式)"
 d_mkdir "$HOME_DIR/bin"
 d_out "$HOME_DIR/bin/dsh" <<'EOF'
 #!__PREFIX__/bin/bash
@@ -1612,7 +1930,7 @@ d_chmod +x "$HOME_DIR/bin/dsh"
 ok "~/bin/dsh"
 
 # ---------- 6. bwrap-proot ----------
-log "6/16 写入 ~/bin/bwrap-proot (bwrap→proot + PATH + /bin/bash 替换)"
+log "6/23 写入 ~/bin/bwrap-proot (bwrap→proot + PATH + /bin/bash 替换)"
 d_out "$HOME_DIR/bin/bwrap-proot" <<'EOF'
 #!__PREFIX__/bin/bash
 export PATH="__PREFIX__/bin:__PREFIX__/bin/applets:${PATH:-}"
@@ -1651,7 +1969,7 @@ ok "~/bin/bwrap-proot"
 # 注意：已存在的文件不会被整体覆盖——只补齐缺失的 id 块，保留你手动添加的其它配置
 # terminal-bash 的 shellPath 由第 9 项直接改源码默认值；0.2.2 起该条目嵌套在终端
 # bundle 内，根层 patch 命中不到，写了只会让启动多一条 WARN，故不再写入。
-log "7/16 写入 ${DSH_DATA/#$HOME_DIR/~}/profiles/web/cordis.patch.yml (runnerCommand)"
+log "7/23 写入 ${DSH_DATA/#$HOME_DIR/~}/profiles/web/cordis.patch.yml (runnerCommand)"
 PATCH_YML="$DSH_DATA/profiles/web/cordis.patch.yml"
 d_mkdir "$(dirname "$PATCH_YML")"
 if [ ! -f "$PATCH_YML" ]; then
@@ -1690,7 +2008,7 @@ fi
 # ---------- 8. subprocess-local：terminal inspection 的 android 兼容 ----------
 # dsh 0.1.5+ 把 createProcessInspector 拆进 lib/runner-launch-<hash>.js（hash 每次发版都变），
 # 因此这里按特征字符串「new LinuxProcessInspector」动态定位文件，绝不写死文件名。
-log "8/16 补丁 dsh-subprocess-local (terminal inspection android)"
+log "8/23 补丁 dsh-subprocess-local (terminal inspection android)"
 SB_ROOT="$DSH_NM/@deepseek-ai/dsh-subprocess-local"
 if [ ! -d "$SB_ROOT" ]; then
   skip "dsh-subprocess-local 未安装（跳过）"
@@ -1721,7 +2039,7 @@ fi
 
 # ---------- 9. terminal-bash：shellPath 默认值 ----------
 # 同样动态定位（谁含旧的 /bin/bash 默认值就改谁），兼容 rc.6 旧写法与 rc.7+ 新写法。
-log "9/16 补丁 dsh-terminal-bash (shellPath 默认值)"
+log "9/23 补丁 dsh-terminal-bash (shellPath 默认值)"
 TB_ROOT="$DSH_NM/@deepseek-ai/dsh-terminal-bash"
 if [ ! -d "$TB_ROOT" ]; then
   skip "dsh-terminal-bash 未安装（跳过）"
@@ -1752,7 +2070,7 @@ else
 fi
 
 # ---------- 10. sharp WASM（attachment-local 依赖 sharp，android-arm64 无原生二进制） ----------
-log "10/16 补装 sharp WASM (@img/sharp-wasm32 + @emnapi)"
+log "10/23 补装 sharp WASM (@img/sharp-wasm32 + @emnapi)"
 SHARP_DIR="$DSH_NM/sharp"
 WASM_SRC="$HOME_DIR/sharp-wasm/node_modules"
 if [ ! -d "$SHARP_DIR" ]; then
@@ -1804,7 +2122,7 @@ fi
 # ---------- 11. SameSite Strict → Lax（外部 intent 打开浏览器时携带 cookie） ----------
 # 0.2.x 的 cookie 在 dsh-client-connection；0.3+ 搬到 dsh-host-authentication-token。
 # 两处都扫，避免升级后因为包拆分而漏补丁。
-log "11/16 补丁 auth-token (SameSite Strict→Lax)"
+log "11/23 补丁 auth-token (SameSite Strict→Lax)"
 CC_DIRS=()
 for d in \
   "$DSH_NM/@deepseek-ai/dsh-client-connection/lib" \
@@ -1836,7 +2154,7 @@ fi
 # 官方只发布了 darwin / linux-x64 / linux-arm64-gnu / win32 预编译产物，没有 android-arm64，
 # 且源码未公开、无法本地编译。这里用纯 JS 实现替代：通过 --expose-internals 直接访问同一批
 # Node 内部模块（与原生 addon 拿到的是同一个模块实例），dsh 的模块解析拦截因此可正常工作。
-log "12/16 补丁 node-addon-require-builtin (Android 无原生 binding，改用 --expose-internals)"
+log "12/23 补丁 node-addon-require-builtin (Android 无原生 binding，改用 --expose-internals)"
 NA_ROOT="$DSH_NM/node-addon-require-builtin"
 NA_FILE="$NA_ROOT/lib/index.js"
 if [ ! -f "$NA_FILE" ]; then
@@ -1887,7 +2205,7 @@ fi
 # unusable 并自动降级，flock 则是硬失败，所以只需要救这一个。
 # 包里自带 src/flock.c（Node-API v8，只依赖 node_api.h 与 sys/file.h，Android bionic 有
 # flock()），所以本地用 clang 编成 system.node，放进自建的平台包，再放开平台守卫。
-log "13/16 补丁 node-addon-system (flock 的 android-arm64 本地编译)"
+log "13/23 补丁 node-addon-system (flock 的 android-arm64 本地编译)"
 NS_ROOT="$DSH_NM/@deepseek-ai/node-addon-system"
 if [ ! -d "$NS_ROOT" ]; then
   NS_ROOT=$(find "$DSH_NM" -maxdepth 4 -type d -path "*@deepseek-ai/node-addon-system" \
@@ -1982,7 +2300,7 @@ fi
 # 走到 /data/data 时 Termux 用户无读权限 → EACCES → 被上层兜底成
 # "prompt rejected (session/agent-busy)"，表现为"一贴图就发不出去"。
 # 这里给 syncDirectory() 加上 EACCES/EPERM/ENOENT/EROFS 容错（跳过该层 fsync）。
-log "14/16 补丁 dsh-attachment-local (Android 目录 fsync 权限容错)"
+log "14/23 补丁 dsh-attachment-local (Android 目录 fsync 权限容错)"
 AL_ROOT="$DSH_NM/@deepseek-ai/dsh-attachment-local"
 if [ ! -d "$AL_ROOT" ]; then
   skip "dsh-attachment-local 未安装（跳过）"
@@ -2037,7 +2355,7 @@ fi
 # 表现为 ["read_image"] failed: Unable to persist attachment.
 # 这里把两处 await link(...) 换成 linkOrCopy()：硬链接失败时用 copyFile(COPYFILE_EXCL)
 # 复制（不移动源对象）；目标已存在仍抛 EEXIST，原有 digest 校验逻辑不变。
-log "15/16 补丁 dsh-attachment-local (Android 硬链接 fallback)"
+log "15/23 补丁 dsh-attachment-local (Android 硬链接 fallback)"
 AL_ROOT2="$DSH_NM/@deepseek-ai/dsh-attachment-local"
 if [ ! -d "$AL_ROOT2" ]; then
   skip "dsh-attachment-local 未安装（跳过）"
@@ -2102,7 +2420,7 @@ fi
 # 以及 303 重定向都标 cross-site，导致登录 URL 直接 403 forbidden。
 # 这里只放行 GET + Sec-Fetch-Mode: navigate + Sec-Fetch-Dest: document 的顶层导航；
 # 跨站 fetch/WebSocket/RPC 与非 GET 导航仍被拦，放行后仍有 Origin 同源校验兜底。
-log "16/16 补丁 dsh-client-connection (Android 顶层导航放行)"
+log "16/23 补丁 dsh-client-connection (Android 顶层导航放行)"
 NC_ROOT="$DSH_NM/@deepseek-ai/dsh-client-connection"
 if [ ! -d "$NC_ROOT" ]; then
   skip "dsh-client-connection 未安装（跳过）"
@@ -2144,6 +2462,1052 @@ NAVJS
     fi
   fi
 fi
+# ---------- 17. CUA：Android 平台门 + cua-android provider ----------
+# 0.3.0 起 CUA 由 dsh-web-app/cua.patch.yml 装配，ui-cua 只在 darwin/win32 启用；
+# Android 上放开这一条门，并在 cua-runtime 组里挂上本项目的 Provider。
+log "17/23 补丁 dsh-web-app/cua.patch.yml (Android CUA 接入)"
+CUAY="$DSH_NM/@deepseek-ai/dsh-web-app/cua.patch.yml"
+if [ ! -f "$CUAY" ]; then
+  skip "dsh-web-app/cua.patch.yml 未安装（跳过）"
+elif grep -q "dsh-cua-android" "$CUAY" 2>/dev/null; then
+  ok "cua.patch.yml 已接入 cua-android（跳过）"
+else
+  bk_save "$CUAY" 17
+  if _dry; then
+    ok "（模拟）将放开 ui-cua 的 android 门并插入 cua-android"
+  else
+    CUA_OUT=$(CUA_YML="$CUAY" node - <<'CUAYJS'
+const fs = require("fs")
+const p = process.env.CUA_YML
+let s = fs.readFileSync(p, "utf8")
+if (s.includes("dsh-cua-android")) { console.log("ALREADY"); process.exit(0) }
+const GATE = "process.platform !== 'darwin' && process.platform !== 'win32'"
+if (!s.includes(GATE)) { console.log("NOMATCH_GATE"); process.exit(2) }
+s = s.replace(GATE, GATE + " && process.platform !== 'android'")
+const ANCHOR = "        - id: frame-forwarding"
+if (!s.includes(ANCHOR)) { console.log("NOMATCH_ANCHOR"); process.exit(2) }
+const block = [
+  "        - id: cua-android",
+  "          name: '@deepseek-ai/dsh-cua-android'",
+  "          inject: [cuaEnabled]",
+  "          disabled: !!js process.platform !== 'android'",
+  "          config:",
+  "            agentPreset: ptc",
+  "",
+].join("\n")
+s = s.replace(ANCHOR, block + ANCHOR)
+fs.writeFileSync(p, s)
+console.log("PATCHED")
+CUAYJS
+)
+    case "$CUA_OUT" in
+      PATCHED) ok "cua.patch.yml 已放开 android 并接入 cua-android" ;;
+      ALREADY) ok "cua.patch.yml 已接入 cua-android（跳过）" ;;
+      NOMATCH_GATE) fail "cua.patch.yml 中找不到 ui-cua 平台门 —— dsh 结构可能已变，请人工检查" ;;
+      NOMATCH_ANCHOR) fail "cua.patch.yml 中找不到 frame-forwarding 锚点 —— dsh 结构可能已变" ;;
+      *) fail "cua.patch.yml 补丁失败：$CUA_OUT" ;;
+    esac
+  fi
+fi
+
+# ---------- 18. dsh-cua-android：官方 installCua 接口的 Android Provider ----------
+log "18/23 安装 dsh-cua-android (Android CUA Provider)"
+CUAP="$DSH_NM/@deepseek-ai/dsh-cua-android"
+d_mkdir "$CUAP/lib"
+d_out "$CUAP/package.json" <<'CUAPKG_EOF'
+{
+  "name": "@deepseek-ai/dsh-cua-android",
+  "description": "Android (Termux, ADB) native provider for shared Computer Use application and window objects",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "package.json"
+  ],
+  "license": "MIT"
+}
+CUAPKG_EOF
+d_out "$CUAP/lib/index.js" <<'CUAINDEX_EOF'
+/** Android (Termux, ADB) provider for shared Computer Use application and window objects. */
+import Schema from '@deepseek-ai/schemastery'
+import { installCua } from '@deepseek-ai/dsh-cua'
+import { CuaConfigFields } from '@deepseek-ai/dsh-cua/config'
+import { createAdbAndroid } from './android.js'
+import { createChannelFactory } from './channel.js'
+import { androidGuidance } from './guidance.js'
+
+/** Methods this provider implements (a subset of the shared native protocol). */
+const CAPABILITIES = Object.freeze({
+  platform: 'android',
+  systemInput: false,
+  methods: Object.freeze([
+    'getCapabilities', 'listApps', 'findApps', 'getApp', 'launchApp', 'listWindows',
+    'getState', 'screenshot', 'click', 'scroll', 'setValue', 'pressKey',
+  ]),
+  appLevelAccessibility: false,
+  keyboard: Object.freeze(['window']),
+  browser: false,
+  coordinateSpace: 'screenshot-pixels',
+})
+
+/** Loader plugin identity. */
+export const name = 'cua-android'
+/** Services required by the shared CUA executor. */
+export const inject = ['computerUse', 'tools', 'systemPrompt', 'subprocess', 'agents']
+
+/** Shared CUA limits plus Android ADB transport options. */
+export const Config = Schema.object({
+  ...CuaConfigFields,
+  adbPath: Schema.string().default('adb'),
+  serial: Schema.string().default(''),
+  connectAddress: Schema.string().default('127.0.0.1:5555'),
+  timeoutMs: CuaConfigFields.timeoutMs.default(60000),
+  screenshotTimeoutMs: CuaConfigFields.screenshotTimeoutMs.default(20000),
+  axTimeoutMs: CuaConfigFields.axTimeoutMs.default(10000),
+})
+
+/**
+ * Install the Android CUA provider through the shared installCua entry.
+ * @param ctx - Host context with computerUse, tools, systemPrompt, subprocess and agents services.
+ * @param config - Validated shared limits and ADB options.
+ */
+export async function apply(ctx, config) {
+  const device = createAdbAndroid(config, ctx.logger)
+  ctx.effect(() => () => device.dispose(), 'cua-android.device')
+  installCua(ctx, config, {
+    helperPath: 'dsh-cua-android:adb',
+    createChannel: createChannelFactory(device),
+    getGuidance: () => androidGuidance(),
+    capabilities: CAPABILITIES,
+    permissionParameters: () => ({}),
+    disposeNative: () => device.dispose(),
+  })
+  if (process.env.DSH_CUA_ANDROID_DEBUG) console.error('[cua-android] provider installed')
+}
+CUAINDEX_EOF
+d_out "$CUAP/lib/android.js" <<'CUAANDROID_EOF'
+/** Android device control over ADB for the shared Computer Use provider. */
+import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import os from 'node:os'
+import { parseHierarchy, renderTree } from './hierarchy.js'
+
+export class AndroidError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.name = 'AndroidError'
+    this.code = code
+  }
+}
+
+const MAX_TREE_CHARS = 200000
+const KEY_ALIASES = {
+  enter: 66, return: 66, back: 4, home: 3, tab: 61, space: 62, spacebar: 62,
+  escape: 111, esc: 111, delete: 67, del: 67, backspace: 67, forwarddelete: 112,
+  insert: 124, up: 19, down: 20, left: 21, right: 22, pageup: 92, pagedown: 93,
+  movehome: 122, moveend: 123, end: 123, search: 84, appswitch: 187, recent: 187,
+  menu: 82, power: 26, wakeup: 224, sleep: 223, volumeup: 24, volumedown: 25, mute: 164,
+  copy: 278, cut: 277, paste: 279, selectall: 277, systemnavigation: 119,
+}
+const MODIFIER_CODES = { shift: 59, control: 113, ctrl: 113, alt: 57, option: 57, meta: 117, win: 117, command: 117 }
+
+function clampInt(value, min, max, fallback) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+function shq(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function keyCodeOf(key) {
+  const raw = String(key)
+  const norm = raw.toLowerCase().replace(/[\s_\-]/g, '')
+  if (KEY_ALIASES[norm] !== undefined) return KEY_ALIASES[norm]
+  if (norm.length === 1) {
+    const c = norm
+    if (c >= 'a' && c <= 'z') return 29 + (c.charCodeAt(0) - 97)
+    if (c >= '0' && c <= '9') return 7 + Number(c)
+    const punct = { '*': 17, '#': 18, ',': 55, '.': 56, '-': 69, '=': 70, '[': 71, ']': 72, '\\': 73, ';': 74, "'": 75, '/': 76, '@': 77, '+': 81 }
+    if (punct[c] !== undefined) return punct[c]
+  }
+  return null
+}
+const ADB_IME_ID = 'com.android.adbkeyboard/.AdbIME'
+
+
+function pkgFromHandle(appHandle) {
+  const text = String(appHandle)
+  const parts = text.split(':')
+  if (parts.length >= 3 && parts[0] === 'android') return parts.slice(2).join(':')
+  return text
+}
+
+export class AdbAndroid {
+  constructor(config, logger) {
+    this.config = config
+    this.logger = logger
+    this.serial = ''
+    const prefix = process.env.PREFIX || '/data/data/com.termux/files/usr'
+    const preferred = config.adbPath && config.adbPath !== 'adb' ? config.adbPath : `${prefix}/bin/adb`
+    this.adb = existsSync(preferred) ? preferred : (config.adbPath || 'adb')
+    this.env = { ...process.env, TMPDIR: process.env.TMPDIR || os.tmpdir() }
+    this.display = null
+    this.snapshot = null
+    this.appCache = { at: 0, apps: [] }
+    this.foregroundCache = { at: 0, pkg: null, component: null }
+    this.tail = Promise.resolve()
+  }
+
+  async dispose() {
+    // No persistent device process to stop: every operation is a bounded adb call.
+  }
+
+  enqueue(operation) {
+    const next = this.tail.then(operation, operation)
+    this.tail = next.then(() => {}, () => {})
+    return next
+  }
+
+  run(args, options = {}) {
+    const timeoutMs = options.timeoutMs ?? 15000
+    const signal = options.signal
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(new AndroidError('ANDROID_CANCELLED', '设备操作已取消')); return }
+      const child = execFile(this.adb, args, {
+        timeout: timeoutMs,
+        maxBuffer: 192 * 1024 * 1024,
+        encoding: 'buffer',
+        env: this.env,
+        signal,
+      }, (error, stdout, stderr) => {
+        const out = Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0)
+        const errText = stderr ? (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr)) : ''
+        if (error) {
+          if (signal?.aborted || error.name === 'AbortError') { reject(new AndroidError('ANDROID_CANCELLED', '设备操作已取消')); return }
+          if (error.killed || error.code === 'ETIMEDOUT' || error.signal) {
+            reject(new AndroidError('ANDROID_TIMEOUT', `adb ${args[0]}超时（${timeoutMs}ms）`)); return
+          }
+          if (typeof error.code === 'number') { resolve({ code: error.code, stdout: out, stderr: errText }); return }
+          reject(new AndroidError('ANDROID_ADB_FAILED', `adb执行失败：${String(error.message).slice(0, 200)}`)); return
+        }
+        resolve({ code: 0, stdout: out, stderr: errText })
+      })
+      child.on('error', () => {})
+    })
+  }
+
+  async listDevices() {
+    const result = await this.run(['devices'], { timeoutMs: 15000 }).catch(() => ({ stdout: Buffer.alloc(0), stderr: '' }))
+    const text = result.stdout.toString('utf8')
+    const devices = []
+    for (const line of text.split(/\r?\n/).slice(1)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const [serial, state] = trimmed.split(/\s+/)
+      if (serial && state) devices.push({ serial, state })
+    }
+    return devices
+  }
+
+  pickDevice(devices) {
+    const wanted = this.config.serial
+    if (wanted) {
+      const hit = devices.find((d) => d.serial === wanted && d.state === 'device')
+      return hit ? hit.serial : ''
+    }
+    const hit = devices.find((d) => d.state === 'device')
+    return hit ? hit.serial : ''
+  }
+
+  async ensureDevice() {
+    if (this.serial) return this.serial
+    await this.run(['start-server'], { timeoutMs: 20000 }).catch(() => {})
+    let devices = await this.listDevices()
+    let picked = this.pickDevice(devices)
+    if (!picked) {
+      await this.run(['connect', this.config.connectAddress || '127.0.0.1:5555'], { timeoutMs: 15000 }).catch(() => {})
+      devices = await this.listDevices()
+      picked = this.pickDevice(devices)
+    }
+    if (!picked) {
+      const unauthorized = devices.some((d) => d.state === 'unauthorized')
+      const hint = unauthorized
+        ? '设备处于 unauthorized：请在手机上点「允许 USB 调试」后重试'
+        : '请确认 USB 调试已授权，或执行 adb connect 127.0.0.1:5555 并在手机上允许调试'
+      throw new AndroidError('ANDROID_DEVICE_UNAVAILABLE', `没有可用的 Android设备：${hint}`)
+    }
+    this.serial = picked
+    return picked
+  }
+
+  async sh(command, options = {}) {
+    await this.ensureDevice()
+    const result = await this.run(['-s', this.serial, 'shell', command], options)
+    return result
+  }
+
+  async execOut(args, options = {}) {
+    await this.ensureDevice()
+    return this.run(['-s', this.serial, 'exec-out', ...args], options)
+  }
+
+  async displaySize() {
+    if (this.display) return this.display
+    const result = await this.sh('wm size')
+    const text = result.stdout.toString('utf8')
+    const match = /Override size:\s*(\d+)x(\d+)/.exec(text) || /Physical size:\s*(\d+)x(\d+)/.exec(text)
+    if (!match) throw new AndroidError('ANDROID_DISPLAY_UNKNOWN', '无法读取屏幕分辨率（wm size）')
+    this.display = { width: Number(match[1]), height: Number(match[2]) }
+    return this.display
+  }
+
+  async foreground() {
+    if (Date.now() - this.foregroundCache.at < 800) return this.foregroundCache
+    const result = await this.sh('dumpsys window displays 2>/dev/null | grep -m1 mCurrentFocus')
+    const text = result.stdout.toString('utf8')
+    const match = /mCurrentFocus=Window\{[^}]*?\s+([A-Za-z0-9_.]+)\/([^\s}]+)/.exec(text)
+    const entry = {
+      at: Date.now(),
+      pkg: match ? match[1] : null,
+      component: match ? `${match[1]}/${match[2]}` : null,
+    }
+    this.foregroundCache = entry
+    return entry
+  }
+
+  async packages() {
+    if (Date.now() - this.appCache.at < 30000) return this.appCache.apps
+    const result = await this.sh('pm list packages')
+    const text = result.stdout.toString('utf8')
+    const apps = text.split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('package:'))
+      .map((line) => line.slice('package:'.length))
+      .filter(Boolean)
+      .sort()
+    this.appCache = { at: Date.now(), apps }
+    return apps
+  }
+
+  async waitForForeground(pkg, timeoutMs = 4000) {
+    const started = Date.now()
+    for (;;) {
+      this.foregroundCache = { at: 0, pkg: null, component: null }
+      const fg = await this.foreground()
+      if (fg.pkg === pkg) return true
+      if (Date.now() - started >= timeoutMs) return false
+      await sleep(200)
+    }
+  }
+
+  // ---------------------------------------------------------------- methods
+
+  async dispatch(method, params, signal) {
+    switch (method) {
+      case 'getCapabilities': return this.getCapabilities()
+      case 'listApps': return this.listApps(params, signal)
+      case 'findApps': return this.findApps(params, signal)
+      case 'getApp': return this.getApp(params, signal)
+      case 'launchApp': return this.launchApp(params, signal)
+      case 'listWindows': return this.listWindows(params, signal)
+      case 'getState': return this.getState(params, signal)
+      case 'screenshot': return this.screenshot(params, signal)
+      case 'click': return this.click(params, signal)
+      case 'scroll': return this.scroll(params, signal)
+      case 'setValue': return this.setValue(params, signal)
+      case 'pressKey': return this.pressKey(params, signal)
+      default: throw new AndroidError('UNSUPPORTED_METHOD', `dsh-cua-android 不支持方法：${method}`)
+    }
+  }
+
+  async invoke(method, params, signal) {
+    return this.enqueue(() => this.dispatch(method, params, signal))
+  }
+
+  async getCapabilities() {
+    return { permissions: { accessibility: true, screenRecording: true }, sessionLocked: false }
+  }
+
+  async listApps() {
+    const fg = await this.foreground()
+    if (!fg.pkg) return []
+    return [{ id: fg.pkg, identity: null, displayName: fg.pkg, isRunning: true }]
+  }
+
+  async findApps(params) {
+    const apps = await this.packages()
+    const query = params.query == null ? null : String(params.query)
+    let rows = apps
+    if (query !== null && query.length > 0) {
+      const needle = query.toLowerCase()
+      rows = apps.filter((pkg) => pkg.toLowerCase().includes(needle))
+      const limit = clampInt(params.maxAppMatches ?? this.config.maxAppMatches, 1, 1000, 20)
+      if (rows.length > limit) throw new AndroidError('TOO_MANY_APPS', `“${query}”匹配到 ${rows.length} 个应用（上限 ${limit}），请换更精确的名称`)
+    }
+    return rows.map((pkg) => ({ id: pkg, identity: null, displayName: pkg, isRunning: false }))
+  }
+
+  async getApp(params) {
+    const selector = String(params.selector)
+    const apps = await this.packages()
+    let pkg = null
+    if (selector.startsWith('android:')) pkg = pkgFromHandle(selector)
+    if (!pkg || !apps.includes(pkg)) pkg = apps.includes(selector) ? selector : null
+    if (!pkg) throw new AndroidError('APP_NOT_FOUND', `未找到应用：${selector}（可用 findApps 查询包名）`)
+    const fg = await this.foreground()
+    const user = 0
+    const id = createHash('sha256').update(`android\u0000${user}\u0000${pkg}`, 'utf8').digest('hex')
+    return {
+      appHandle: `android:${user}:${pkg}`,
+      name: pkg,
+      bundleId: pkg,
+      running: fg.pkg === pkg,
+      authorization: { id, name: pkg },
+    }
+  }
+
+  async launchApp(params, signal) {
+    const pkg = pkgFromHandle(params.appHandle)
+    const resolved = await this.sh(`cmd package resolve-activity --brief ${shq(pkg)}`, { timeoutMs: 15000, signal })
+    const lines = resolved.stdout.toString('utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    const component = [...lines].reverse().find((line) => line.includes('/') && !line.startsWith('priority='))
+    if (!component) throw new AndroidError('ANDROID_LAUNCH_FAILED', `无法解析 ${pkg} 的启动 Activity`)
+    const started = await this.sh(`am start -n ${shq(component)}`, { timeoutMs: 20000, signal })
+    const out = started.stdout.toString('utf8') + started.stderr
+    if (/Error|Exception/i.test(out)) throw new AndroidError('ANDROID_LAUNCH_FAILED', `启动 ${pkg} 失败：${out.trim().slice(0, 200)}`)
+    await this.waitForForeground(pkg)
+    return { dispatched: true }
+  }
+
+  async listWindows(params, signal) {
+    const pkg = pkgFromHandle(params.appHandle)
+    const size = await this.displaySize()
+    const fg = await this.foreground()
+    return [{
+      windowId: `android:0:${pkg}:main`,
+      appName: pkg,
+      title: fg.pkg === pkg && fg.component ? fg.component : pkg,
+      bounds: { x: 0, y: 0, width: size.width, height: size.height },
+      isOnScreen: fg.pkg === pkg,
+      onCurrentSpace: true,
+    }]
+  }
+
+  async dumpHierarchy(signal) {
+    const result = await this.execOut(['uiautomator', 'dump', '--compressed', '/dev/tty'], { timeoutMs: 20000, signal })
+    const text = result.stdout.toString('utf8')
+    const start = text.indexOf('<hierarchy')
+    const end = text.lastIndexOf('</hierarchy>')
+    if (start < 0 || end < 0) return null
+    return text.slice(start, end + '</hierarchy>'.length)
+  }
+
+  async getState(params, signal) {
+    const appHandle = params.appHandle
+    const windowId = params.windowId ?? null
+    const maxElements = clampInt(params.maxElements ?? this.config.maxElements, 1, 5000, 2000)
+    const maxDepth = clampInt(params.maxDepth ?? this.config.maxDepth, 1, 100, 25)
+    const snapshotId = randomUUID()
+    let tree = ''
+    let truncated = false
+    let unreadable = false
+    let xml = null
+    try {
+      xml = await this.dumpHierarchy(signal)
+    } catch (error) {
+      if (error?.code === 'ANDROID_CANCELLED') throw error
+    }
+    if (xml) {
+      const parsed = parseHierarchy(xml, { maxElements, maxDepth })
+      this.snapshot = { id: snapshotId, elements: parsed.elements, at: Date.now() }
+      tree = renderTree(parsed.elements)
+      truncated = parsed.truncated
+      if (tree.length > MAX_TREE_CHARS) {
+        tree = tree.slice(0, tree.lastIndexOf('\n', MAX_TREE_CHARS))
+        truncated = true
+      }
+    } else {
+      this.snapshot = { id: snapshotId, elements: [], at: Date.now() }
+      unreadable = true
+    }
+    const windows = await this.listWindows(params, signal)
+    const state = { appHandle, windowId, snapshotId, tree, windows, truncated }
+    if (unreadable) state.hasUnreadableElements = true
+    return state
+  }
+
+  async screenshot(params, signal) {
+    const result = await this.execOut(['screencap', '-p'], { timeoutMs: this.config.screenshotTimeoutMs ?? 20000, signal })
+    const png = result.stdout
+    if (!Buffer.isBuffer(png) || png.length < 24 || png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) {
+      throw new AndroidError('ANDROID_SCREENSHOT_FAILED', 'screencap 未返回 PNG 数据（检查 adb 连接 / 屏幕是否解锁）')
+    }
+    const width = png.readUInt32BE(16)
+    const height = png.readUInt32BE(20)
+    if (!width || !height) throw new AndroidError('ANDROID_SCREENSHOT_FAILED', '截图尺寸无效')
+    return {
+      mimeType: 'image/png',
+      data: png.toString('base64'),
+      pixelWidth: width,
+      pixelHeight: height,
+      windowId: params.windowId,
+      bounds: { x: 0, y: 0, width, height },
+      coordinateSpace: 'window-pixels',
+    }
+  }
+
+  assertSnapshot(snapshotId) {
+    if (!this.snapshot || (snapshotId && this.snapshot.id !== snapshotId)) {
+      throw new AndroidError('STALE_SNAPSHOT', '快照已过期：请先重新调用 getState 再操作元素')
+    }
+  }
+
+  targetPoint(params) {
+    if (params.elementId) {
+      this.assertSnapshot(params.snapshotId)
+      const element = this.snapshot.elements.find((e) => e.id === String(params.elementId))
+      if (!element) throw new AndroidError('STALE_SNAPSHOT', `元素 ${params.elementId} 不在当前快照中，请重新调用 getState`)
+      const b = element.bounds
+      return { x: Math.round((b.x1 + b.x2) / 2), y: Math.round((b.y1 + b.y2) / 2) }
+    }
+    if (Number.isFinite(params.x) && Number.isFinite(params.y)) return { x: Math.round(params.x), y: Math.round(params.y) }
+    throw new AndroidError('INVALID_ARGUMENT', '需要 elementId 或 x/y 坐标')
+  }
+
+  async tap(x, y, options = {}) {
+    const signal = options.signal
+    const holdMs = Number.isFinite(options.holdMs) ? options.holdMs : 0
+    if (holdMs > 0) {
+      await this.sh(`input swipe ${x} ${y} ${x} ${y} ${clampInt(holdMs, 1, 30000, 500)}`, { timeoutMs: 25000, signal })
+      return
+    }
+    const count = options.count === 2 ? 2 : 1
+    for (let i = 0; i < count; i++) await this.sh(`input tap ${x} ${y}`, { timeoutMs: 15000, signal })
+  }
+
+  async click(params, signal) {
+    const point = this.targetPoint(params)
+    await this.tap(point.x, point.y, { signal, count: params.clickCount, holdMs: params.holdMs })
+    return { dispatched: true }
+  }
+
+  async scroll(params, signal) {
+    const size = await this.displaySize()
+    const x = clampInt(params.x, 0, size.width - 1, Math.round(size.width / 2))
+    const y = clampInt(params.y, 0, size.height - 1, Math.round(size.height / 2))
+    const dx = clampInt(params.deltaLinesX, -10, 10, 0)
+    const dy = clampInt(params.deltaLinesY, -10, 10, 0)
+    if (dx === 0 && dy === 0) throw new AndroidError('INVALID_ARGUMENT', 'scroll 需要非零的 deltaLinesX 或 deltaLinesY')
+    const unit = Math.round(Math.min(size.width, size.height) * 0.08)
+    const tx = clampInt(x + dx * unit, 0, size.width - 1, x)
+    const ty = clampInt(y + dy * unit, 0, size.height - 1, y)
+    if (tx === x && ty === y) throw new AndroidError('INVALID_ARGUMENT', 'scroll 目标点在屏幕外')
+    await this.sh(`input swipe ${x} ${y} ${tx} ${ty} 250`, { timeoutMs: 20000, signal })
+    return { dispatched: true }
+  }
+
+  async unicodeImeAvailable() {
+    const result = await this.sh('ime list -a -s', { timeoutMs: 15000 })
+    return result.stdout.toString('utf8').split(/\r?\n/).some((line) => line.trim() === ADB_IME_ID)
+  }
+
+  /**
+   * Non-ASCII text cannot travel through `input text` on current Android; the ADBKeyboard
+   * IME receives it over a broadcast instead, temporarily replacing the user's input method.
+   */
+  async typeText(text, signal) {
+    if (!text) return
+    if (/^[\x20-\x7E]*$/.test(text)) {
+      await this.sh(`input text ${shq(text.replace(/ /g, '%s'))}`, { timeoutMs: 25000, signal })
+      return
+    }
+    if (!(await this.unicodeImeAvailable())) {
+      throw new AndroidError('ANDROID_IME_UNAVAILABLE',
+        '非 ASCII文本需要 ADBKeyboard 输入法（未检测到 com.android.adbkeyboard/.AdbIME）；请改用 ASCII 文本或先安装 ADBKeyboard')
+    }
+    const previous = (await this.sh('settings get secure default_input_method', { timeoutMs: 15000 }))
+      .stdout.toString('utf8').trim()
+    try {
+      await this.sh(`ime enable ${ADB_IME_ID}`, { timeoutMs: 15000, signal })
+      await this.sh(`ime set ${ADB_IME_ID}`, { timeoutMs: 15000, signal })
+      await sleep(400)
+      const encoded = Buffer.from(text, 'utf8').toString('base64')
+      await this.sh(`am broadcast -a ADB_INPUT_B64 --es msg ${encoded}`, { timeoutMs: 20000, signal })
+      await sleep(200)
+    } finally {
+      if (previous) await this.sh(`ime set ${shq(previous)}`, { timeoutMs: 15000 }).catch(() => {})
+    }
+  }
+
+  async setValue(params, signal) {
+    if (params.value === undefined || params.value === null) throw new AndroidError('INVALID_ARGUMENT', 'setValue 需要 value')
+    const point = this.targetPoint(params)
+    await this.tap(point.x, point.y, { signal })
+    await sleep(120)
+    await this.sh('input keycombination 113 29', { timeoutMs: 15000, signal })
+    await sleep(60)
+    await this.sh('input keyevent 67', { timeoutMs: 15000, signal })
+    await sleep(60)
+    await this.typeText(String(params.value), signal)
+    return { dispatched: true }
+  }
+
+  async pressKey(params, signal) {
+    const key = params.key
+    if (typeof key !== 'string' || key.length === 0) throw new AndroidError('INVALID_ARGUMENT', 'pressKey 需要 key')
+    const code = keyCodeOf(key)
+    const modifiers = (Array.isArray(params.modifiers) ? params.modifiers : [])
+      .map((m) => MODIFIER_CODES[String(m).toLowerCase()] ?? null)
+      .filter((n) => n !== null)
+    let command
+    if (modifiers.length > 0) {
+      if (code === null) throw new AndroidError('INVALID_ARGUMENT', `无法识别的按键名：${key}`)
+      command = `input keycombination ${[...modifiers, code].join(' ')}`
+    } else if (code !== null) {
+      command = `input keyevent ${code}`
+    } else if (/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) {
+      command = `input keyevent ${shq(key)}`
+    } else {
+      throw new AndroidError('INVALID_ARGUMENT', `无法识别的按键名：${key}`)
+    }
+    await this.sh(command, { timeoutMs: 15000, signal })
+    return { dispatched: true }
+  }
+}
+
+export function createAdbAndroid(config, logger) {
+  return new AdbAndroid(config, logger)
+}
+CUAANDROID_EOF
+d_out "$CUAP/lib/channel.js" <<'CUACHANNEL_EOF'
+/** In-process NativeChannel: bounded strict JSONL requests over Node streams. */
+import { PassThrough } from 'node:stream'
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function writeFrame(stream, frame) {
+  if (stream.destroyed || stream.writableEnded) return
+  try {
+    stream.write(`${JSON.stringify(frame)}\n`)
+  } catch {
+    // A serialization failure answers the same request with an error frame.
+    if (typeof frame?.id === 'string') {
+      try {
+        stream.write(`${JSON.stringify({ id: frame.id, error: { code: 'ANDROID_ENCODE', message: 'Result could not be serialized' } })}\n`)
+      } catch {}
+    }
+  }
+}
+
+/**
+ * One Agent's NativeChannel backed by in-process streams.
+ * @param device - AdbAndroid dispatcher (invoke(method, params, signal))
+ * @returns NativeChannel { stdin, stdout, done, close, waitForClose }
+ */
+export function createChannel(device) {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  stdout.on('error', () => {})
+  stdin.on('error', () => {})
+
+  let buffer = Buffer.alloc(0)
+  let closed = false
+  let active = null
+  let resolveDone
+  let rejectDone
+  const done = new Promise((resolve, reject) => {
+    resolveDone = resolve
+    rejectDone = reject
+  })
+  done.catch(() => {})
+  const closedListeners = []
+  const closedPromise = new Promise((resolve) => {
+    closedListeners.push(resolve)
+  })
+
+  function notifyClosed() {
+    for (const fn of closedListeners.splice(0)) {
+      try { fn() } catch {}
+    }
+  }
+
+  function finish(error) {
+    if (closed) return
+    closed = true
+    if (active) { try { active.abort() } catch {} }
+    if (!stdout.writableEnded && !stdout.destroyed) stdout.end()
+    notifyClosed()
+    if (error) rejectDone(error)
+    else resolveDone()
+  }
+
+  async function handle(line) {
+    let message
+    try { message = JSON.parse(line) } catch { return }
+    if (!isObject(message)) return
+    if (message.type === 'cancel') {
+      if (active && message.id === active.id) { try { active.controller.abort() } catch {} }
+      return
+    }
+    if (typeof message.id !== 'string' || typeof message.method !== 'string') return
+    const controller = new AbortController()
+    const entry = { id: message.id, controller }
+    active = entry
+    try {
+      const result = await device.invoke(message.method, isObject(message.params) ? message.params : {}, controller.signal)
+      if (!closed) writeFrame(stdout, { id: message.id, result: result === undefined ? null : result })
+    } catch (error) {
+      const rawCode = isObject(error) && typeof error.code === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(error.code)
+        ? error.code
+        : 'ANDROID_ERROR'
+      const messageText = String(error?.message ?? error ?? 'Android operation failed').replace(/[\r\n]+/g, ' ').slice(0, 500)
+      if (!closed) writeFrame(stdout, { id: message.id, error: { code: rawCode, message: messageText } })
+    } finally {
+      if (active === entry) active = null
+    }
+  }
+
+  stdin.on('data', (chunk) => {
+    if (closed) return
+    buffer = Buffer.concat([buffer, chunk])
+    let index
+    while ((index = buffer.indexOf(10)) >= 0) {
+      const line = buffer.subarray(0, index).toString('utf8')
+      buffer = buffer.subarray(index + 1)
+      if (line.trim()) handle(line)
+    }
+    if (buffer.length > 1024 * 1024) finish(new Error('request frame exceeded 1 MiB'))
+  })
+  stdin.on('end', () => finish())
+  stdin.on('close', () => finish())
+
+  return {
+    stdin,
+    stdout,
+    done,
+    close() {
+      if (closed) return
+      finish()
+    },
+    waitForClose() {
+      return closedPromise
+    },
+  }
+}
+
+/**
+ * Channel factory for installCua's backend.createChannel(owner, config).
+ * @param device - shared AdbAndroid dispatcher
+ */
+export function createChannelFactory(device) {
+  return function channelFor() {
+    return createChannel(device)
+  }
+}
+CUACHANNEL_EOF
+d_out "$CUAP/lib/guidance.js" <<'CUAGUIDE_EOF'
+/** Android platform operating instructions for the shared Computer Use catalog. */
+import { COMMON_GUIDANCE, PLATFORM_INPUT_NOTES } from '@deepseek-ai/dsh-cua/guidance'
+
+const PLATFORM_GUIDANCE = [
+  'Android (ADB): the accessibility tree comes from UiAutomator and is read at window level.',
+  'Simulated keyboard and pointer input are available at window level only; explicit system input is not offered on Android.',
+  'Mouse input is a touch gesture: click taps, scroll swipes; drag and hover are not offered.',
+  'Coordinates are screen pixels of the latest screenshot. The screenshot covers the whole display, and the window bounds equal that display.',
+  'Each application exposes one main window; its windowId is opaque and must be passed back unchanged.',
+  'pressKey accepts Android key names such as back, home, enter, tab, escape, space, delete, up, down, left, right, pageup, pagedown, appswitch, search, and single letters or digits.',
+  'Focus a text field (tap or click) before setValue or typeText. Non-ASCII text is delivered through the system clipboard paste.',
+  'Read getState before using element ids, and read fresh state after any action that changed the screen.',
+].join(' ')
+
+const INPUT_NOTES = 'Android input is delivered to the selected window; explicit system input is unavailable.'
+
+export function androidGuidance() {
+  let catalog = COMMON_GUIDANCE
+  if (catalog.includes(PLATFORM_INPUT_NOTES)) catalog = catalog.replace(PLATFORM_INPUT_NOTES, INPUT_NOTES)
+  return `${PLATFORM_GUIDANCE}\n${catalog}`
+}
+CUAGUIDE_EOF
+d_out "$CUAP/lib/hierarchy.js" <<'CUAHIER_EOF'
+/** UiAutomator hierarchy XML -> bounded element list and compact tree text. */
+
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+
+function decode(value) {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, key) => {
+    if (key[0] !== '#') return ENTITY[key.toLowerCase()]
+    const n = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1))
+    return Number.isFinite(n) && n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\ufffd'
+  })
+}
+
+function attributes(tag) {
+  const start = tag.indexOf(' ')
+  const end = tag.endsWith('/>') ? tag.length - 2 : tag.length - 1
+  const attrs = {}
+  if (start < 0) return attrs
+  const re = /([\w:.-]+)\s*=\s*"([^"]*)"/g
+  let m
+  while ((m = re.exec(tag.slice(start + 1, end)))) {
+    if (!(m[1] in attrs)) attrs[m[1]] = decode(m[2])
+  }
+  return attrs
+}
+
+function parseBounds(text) {
+  const m = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(text || '')
+  if (!m) return null
+  const bounds = { x1: Number(m[1]), y1: Number(m[2]), x2: Number(m[3]), y2: Number(m[4]) }
+  if (bounds.x2 <= bounds.x1 || bounds.y2 <= bounds.y1) return null
+  return bounds
+}
+
+/**
+ * Parse the UiAutomator hierarchy into ordered elements with stable ids.
+ * @param {string} xml - hierarchy document
+ * @param {{ maxElements?: number, maxDepth?: number }} limits
+ * @returns {{ elements: object[], truncated: boolean }}
+ */
+export function parseHierarchy(xml, limits = {}) {
+  const maxElements = limits.maxElements ?? 2000
+  const maxDepth = limits.maxDepth ?? 25
+  const elements = []
+  let truncated = false
+  let depth = 0
+  let next = 0
+  const tagRe = /<node\b[^>]*>|<\/node>/g
+  let m
+  while ((m = tagRe.exec(xml))) {
+    const tag = m[0]
+    if (tag === '</node>') {
+      depth = Math.max(0, depth - 1)
+      continue
+    }
+    const selfClose = tag.endsWith('/>')
+    if (depth <= maxDepth) {
+      const a = attributes(tag)
+      const bounds = parseBounds(a.bounds)
+      if (bounds) {
+        if (elements.length >= maxElements) truncated = true
+        else {
+          elements.push({
+            id: String(next),
+            index: next,
+            depth,
+            text: a.text || '',
+            desc: a['content-desc'] || '',
+            rid: a['resource-id'] || '',
+            cls: a.class || '',
+            pkg: a.package || '',
+            bounds,
+            clickable: a.clickable === 'true',
+            focused: a.focused === 'true',
+            password: a.password === 'true',
+            scrollable: a.scrollable === 'true',
+            enabled: a.enabled !== 'false',
+          })
+          next += 1
+        }
+      }
+    }
+    if (!selfClose) depth += 1
+  }
+  return { elements, truncated }
+}
+
+/**
+ * Render elements as one line each: `<id> <Class> [attrs] [bounds]`.
+ * @param {object[]} elements - parsed elements
+ * @returns {string} tree text handed to the model
+ */
+export function renderTree(elements) {
+  const lines = []
+  for (const e of elements) {
+    const name = e.cls.split('.').pop() || 'node'
+    let line = `${e.id} ${name}`
+    if (e.text) line += ` text=${JSON.stringify(e.text)}`
+    if (e.desc) line += ` desc=${JSON.stringify(e.desc)}`
+    if (e.rid) line += ` id=${e.rid}`
+    if (e.clickable) line += ' clickable'
+    if (e.focused) line += ' focused'
+    if (e.scrollable) line += ' scrollable'
+    if (e.password) line += ' password'
+    if (!e.enabled) line += ' disabled'
+    line += ` [${e.bounds.x1},${e.bounds.y1}][${e.bounds.x2},${e.bounds.y2}]`
+    lines.push(line)
+  }
+  return lines.join('\n')
+}
+CUAHIER_EOF
+# 让 profile 作用域的 ESM 解析能找到这个包（loader 的解析基准是 profile 目录）
+PROF_AI="$DSH_DATA/profiles/web/node_modules/@deepseek-ai"
+d_mkdir "$PROF_AI"
+if [ -d "$CUAP" ] && [ ! -e "$PROF_AI/dsh-cua-android" ]; then
+  if _dry; then d_log "ln -s $CUAP → $PROF_AI/dsh-cua-android"; else ln -sfn "$CUAP" "$PROF_AI/dsh-cua-android"; fi
+fi
+ok "dsh-cua-android 已写入 $CUAP"
+
+# ---------- 19. ripgrep：Android 用 Termux 的 rg ----------
+# @vscode/ripgrep 按 process.platform 找平台包，Android 没有 @vscode/ripgrep-android-*；
+# 把解析改成 android 时回退到 $PREFIX/bin/rg（需 pkg install ripgrep）。
+log "19/23 补丁 @vscode/ripgrep (Android 改用 Termux ripgrep)"
+RGJ="$DSH_NM/@vscode/ripgrep/lib/index.js"
+if [ ! -f "$RGJ" ]; then
+  skip "@vscode/ripgrep 未安装（跳过）"
+elif grep -q "dsh-android-rg" "$RGJ" 2>/dev/null; then
+  ok "@vscode/ripgrep 已打补丁（跳过）"
+else
+  [ -x "$PREFIX/bin/rg" ] || warn "未找到 $PREFIX/bin/rg —— 请执行：pkg install ripgrep"
+  bk_save "$RGJ" 19
+  d_out "$RGJ" <<'RGJS_EOF'
+import { createRequire } from 'node:module';
+import { existsSync as __dshAndroidExists } from 'node:fs';
+
+const require = createRequire(import.meta.url);
+
+const arch = process.env.npm_config_arch || process.arch;
+const binaryName = process.platform === 'win32' ? 'rg.exe' : 'rg';
+const platformPkg = `@vscode/ripgrep-${process.platform}-${arch}`;
+
+let resolved;
+// dsh-android-rg: Android 没有 @vscode/ripgrep-android-* 平台包，改用 Termux 的 ripgrep（pkg install ripgrep）
+if (process.platform === 'android') {
+    const prefix = process.env.PREFIX || '/data/data/com.termux/files/usr';
+    const candidate = `${prefix}/bin/${binaryName}`;
+    if (__dshAndroidExists(candidate)) resolved = candidate;
+}
+
+if (resolved === undefined) {
+    try {
+        resolved = require.resolve(`${platformPkg}/bin/${binaryName}`);
+    } catch {
+        throw new Error(
+            `Could not find ${platformPkg}. ` +
+            `Ensure optionalDependencies are installed for this platform (${process.platform}-${arch}).`
+        );
+    }
+}
+
+export const rgPath = resolved;
+RGJS_EOF
+  ok "@vscode/ripgrep 已改为 Android 用 $PREFIX/bin/rg"
+fi
+
+# ---------- 20. Office：office-kit 字体目录（Android 用 /system/fonts） ----------
+# Android 没有原生 LibreOffice 引擎，libreoffice-kit 会选 @deepseek-ai/libreoffice-kit-wasm；
+# 但默认字体目录只认 XDG 路径（/usr/share/fonts 等），找不到任何字体，转换报 No usable fonts。
+log "20/23 补丁 dsh-office-kit (Android 字体目录)"
+OCY="$DSH_NM/@deepseek-ai/dsh-web-app/cordis.patch.yml"
+if [ ! -f "$OCY" ]; then
+  skip "dsh-web-app/cordis.patch.yml 未安装（跳过）"
+elif grep -q "fontDirectories" "$OCY" 2>/dev/null; then
+  ok "office-kit 已配置 fontDirectories（跳过）"
+else
+  bk_save "$OCY" 20
+  if _dry; then
+    ok "（模拟）将给 office-kit 加 fontDirectories: ['/system/fonts']"
+  else
+    OFFICE_OUT=$(OFFICE_YML="$OCY" node - <<'OFFICEJS'
+const fs = require("fs")
+const p = process.env.OFFICE_YML
+let s = fs.readFileSync(p, "utf8")
+s = s.replace(/\s*fontDirectories:[^\n]*\n?/, "")
+if (s.includes("fontDirectories")) { console.log("ALREADY"); process.exit(0) }
+const A = "        outputDirectory: !!js dshHomePath('office-kit', 'outputs')"
+if (!s.includes(A)) { console.log("NOMATCH"); process.exit(2) }
+s = s.replace(A, A + "\n        fontDirectories: ['/system/fonts']")
+fs.writeFileSync(p, s)
+console.log("PATCHED")
+OFFICEJS
+)
+    case "$OFFICE_OUT" in
+      PATCHED) ok "office-kit 已配置 fontDirectories: /system/fonts" ;;
+      ALREADY) ok "office-kit 已配置 fontDirectories（跳过）" ;;
+      NOMATCH) fail "cordis.patch.yml 里找不到 office-kit 的 outputDirectory 锚点 —— dsh 结构可能已变" ;;
+      *) fail "office-kit 补丁失败：$OFFICE_OUT" ;;
+    esac
+  fi
+fi
+# 依赖提示（不自动联网安装）
+[ -d "$DSH_NM/@deepseek-ai/libreoffice-kit-wasm" ] || warn "未安装 Office 的 WASM 引擎：npm pack @deepseek-ai/libreoffice-kit-wasm@0.2.4 解到 $DSH_NM/@deepseek-ai/libreoffice-kit-wasm"
+command -v pdftoppm >/dev/null 2>&1 || warn "未找到 pdftoppm —— 请执行：pkg install poppler"
+python3 -c "import pypdf, docx, openpyxl, pptx" 2>/dev/null || warn "缺少 Python Office 包 —— 请执行：pip install pypdf python-docx openpyxl python-pptx"
+
+# ---------- 21. voice-input-bundle：Android 禁用本地 SenseVoice（受控降级） ----------
+# SenseVoice Provider 的 resolveRuntime() 只白名单 darwin/linux/win，sherpa-onnx-node 也没有 android-arm64；
+# 在 Android 上把本地 Provider 明确关掉，自动落到在线 ASR（deepseek-asr 等）。
+log "21/23 补丁 dsh-experimental-voice-input-bundle (Android 禁用本地 SenseVoice)"
+SEY="$DSH_NM/@deepseek-ai/dsh-experimental-voice-input-bundle/cordis.patch.yml"
+if [ ! -f "$SEY" ]; then
+  skip "voice-input-bundle 未安装（跳过）"
+elif grep -q "dsh-android-sensevoice" "$SEY" 2>/dev/null; then
+  ok "SenseVoice 已在 Android 禁用（跳过）"
+else
+  bk_save "$SEY" 21
+  if _dry; then
+    ok "（模拟）将在 Android 禁用 speech-to-text-sensevoice"
+  else
+    SE_OUT=$(SE_YML="$SEY" node - <<'SEJS'
+const fs = require("fs")
+const p = process.env.SE_YML
+const lines = fs.readFileSync(p, "utf8").split("\n")
+if (lines.some((l) => l.includes("dsh-android-sensevoice"))) { console.log("ALREADY"); process.exit(0) }
+const i = lines.findIndex((l) => /^\s*- id: speech-to-text-sensevoice\s*$/.test(l))
+if (i < 0) { console.log("NOMATCH"); process.exit(2) }
+let j = i + 1
+while (j < lines.length && !/^\s*name:/.test(lines[j])) j += 1
+if (j >= lines.length) { console.log("NOMATCH"); process.exit(2) }
+lines.splice(j + 1, 0, "      # dsh-android-sensevoice: Android 没有 sherpa-onnx 平台包，本地识别不可用，走在线 ASR", "      disabled: !!js process.platform === 'android'")
+fs.writeFileSync(p, lines.join("\n"))
+console.log("PATCHED")
+SEJS
+)
+    case "$SE_OUT" in
+      PATCHED) ok "voice-input-bundle：Android 已禁用本地 SenseVoice" ;;
+      ALREADY) ok "SenseVoice 已在 Android 禁用（跳过）" ;;
+      NOMATCH) fail "voice-input-bundle/cordis.patch.yml 里找不到 speech-to-text-sensevoice 条目" ;;
+      *) fail "voice-input 补丁失败：$SE_OUT" ;;
+    esac
+  fi
+fi
+
+# ---------- 22. 启用 ui-sidebar-browser（web 默认关闭，官方说明 web 可 opt-in） ----------
+log "22/23 启用 ui-sidebar-browser (web profile)"
+if grep -q "ui-sidebar-browser" "$PATCH_YML" 2>/dev/null; then
+  ok "ui-sidebar-browser 已启用（跳过）"
+else
+  d_echoapp "$PATCH_YML" ""
+  d_echoapp "$PATCH_YML" "- id: ui-sidebar-browser"
+  d_echoapp "$PATCH_YML" "  disabled: false"
+  ok "ui-sidebar-browser 已写入 profile patch（disabled: false）"
+fi
+
+# ---------- 23. pwsh：Android 上可执行，但不与 bash 同开（只检查/提示） ----------
+# dsh 的 shell 是单槽：ctx.shell 只能由 bash-sandbox 或 pwsh-sandbox 之一提供
+#（Windows 用 pwsh，其它平台用 bash）。同时启用会报
+#   service "shell" has been registered at <SandboxBashExecutor>
+# Android 上 pwsh 已可运行（dotnet-runtime-8.0 + PowerShell 7.4 nupkg + 自编 libpsl-native.so），
+# 默认仍保持 bash；如需 PowerShell，请按 README 在 profile cordis.patch.yml 里对调两者。
+log "23/23 检查 pwsh (Android 可执行)"
+if [ ! -x "$PREFIX/bin/pwsh" ]; then
+  skip "pwsh 未安装（默认不启用；仅 Windows 默认用 PowerShell）"
+else
+  ok "pwsh 可执行（PowerShell 未启用，需按 README 切换）"
+fi
 # ============ 自检 ============
 bar
 echo " 自检结果"
@@ -2156,7 +3520,7 @@ if _dry; then
 fi
 
 c=0
-TOTAL=16
+TOTAL=23
 check() {
   local desc="$1"; shift
   if "$@" >/dev/null 2>&1; then
@@ -2219,6 +3583,13 @@ check_pkg_cmd "client-connection (顶层导航放行)" "$DSH_NM/@deepseek-ai/dsh
 check_pkg "require-builtin (JS fallback)"  "$DSH_NM/node-addon-require-builtin"  "js-expose-internals"
 check_pkg "attachment-local (android fsync)" "$DSH_NM/@deepseek-ai/dsh-attachment-local" "dsh-android-sync-guard"
 check_pkg "attachment-local (android hardlink)" "$DSH_NM/@deepseek-ai/dsh-attachment-local" "dsh-android-link-guard"
+check "cua.patch.yml (cua-android)" grep -q "dsh-cua-android" "$CUAY"
+check "dsh-cua-android (provider)" test -f "$DSH_NM/@deepseek-ai/dsh-cua-android/lib/index.js"
+check "ripgrep (android)" grep -q "dsh-android-rg" "$RGJ"
+check "office-kit (android fonts)" grep -q "fontDirectories" "$OCY"
+check "voice-input (sensevoice off)" grep -q "dsh-android-sensevoice" "$SEY"
+check "sidebar-browser (web 启用)" grep -q "ui-sidebar-browser" "$PATCH_YML"
+check "pwsh (可执行)" test -x "$PREFIX/bin/pwsh"
 
 # flock 自检：产物存在、flock.js 已放开 android、真能拿到一次锁
 if [ -d "$NS_ROOT" ]; then
@@ -2247,6 +3618,13 @@ echo "   - 第 10 项会自动匹配当前 sharp 版本并复用 ~/sharp-wasm �
 echo "   - 第 13 项用 clang 本地编译 flock.c（依赖随 nodejs 包提供的 node_api.h）"
 echo "   - 第 15 项在 f2fs 建不了硬链接时改用复制（附件多一次磁盘写，换取可用）"
 echo "   - 第 16 项放行 Android 外部 intent 的顶层导航（cross-site navigate），其余跨站请求仍拦"
+echo "   - 第 17 项放开 CUA 的 android 平台门并在 cua.patch.yml 里挂 cua-android"
+echo "   - 第 18 项安装 @deepseek-ai/dsh-cua-android（ADB 驱动，走官方 installCua 接口）"
+echo "   - 第 19 项让 @vscode/ripgrep 在 Android 上使用 Termux 的 rg（pkg install ripgrep）"
+echo "   - 第 20 项给 office-kit 配 Android 的 /system/fonts（依赖 WASM 引擎 + poppler + Python Office 包）"
+echo "   - 第 21 项在 Android 禁用本地 SenseVoice（受控降级，在线 ASR 仍可用）"
+echo "   - 第 22 项在 web profile 启用 ui-sidebar-browser（iframe 版侧栏浏览器）"
+echo "   - 第 23 项检查 Android 的 pwsh（默认不启用，按 README 可切换）"
 echo "   - 打完补丁后，用 'dsh web' 启动（建议先 cd ~/workspace）"
 
   # 本次若没有任何文件被备份，就把空快照目录删掉
@@ -2504,7 +3882,9 @@ cmd_uninstall() {
         cmd_backup 1 2 3
         echo
         warn "本次卸载已结束，什么都没删。"
-        info "备份好再删：bash ~/apply-dsh-patches.sh uninstall 8"
+        local _hint=7
+        if [ "$DO_PLUG$DO_DSH$DO_PATCH$DO_CONF$DO_RESID$DO_STATE" != "000000" ]; then _hint=8; fi
+        info "备份好再删：bash ~/apply-dsh-patches.sh uninstall $_hint"
         return 1
         ;;
     esac
@@ -2533,7 +3913,8 @@ cmd_uninstall() {
         if _dry; then
           d_log "dsh plugin --profile $name remove $deps"
         else
-          "$DSH_BIN" plugin --profile "$name" remove $deps || warn "插件移除未完全成功（可能已不存在），请查看上面的 pnpm 输出"
+          # shellcheck disable=SC2086  # deps 是空格分隔的多个包名
+        "$DSH_BIN" plugin --profile "$name" remove $deps || warn "插件移除未完全成功（可能已不存在），请查看上面的 pnpm 输出"
         fi
         if _dry; then
           d_log "清理 $name 的 dsh.profile.bundles 条目"
@@ -2558,9 +3939,9 @@ cmd_uninstall() {
              "$HOME_DIR/dsh-flock-check.mjs" "$HOME_DIR/.gyp/include.gypi"; do
       if [ -e "$f" ]; then
         d_rm "$f"
-        [ "$DRY_RUN" -eq 1 ] || ok "已删 ${f#$HOME_DIR/}"
+        [ "$DRY_RUN" -eq 1 ] || ok "已删 ${f#"$HOME_DIR"/}"
       else
-        skip "${f#$HOME_DIR/} 不存在（跳过）"
+        skip "${f#"$HOME_DIR"/} 不存在（跳过）"
       fi
     done
   fi
@@ -2587,7 +3968,7 @@ cmd_uninstall() {
     for f in "$DH"/profiles/*/cordis.patch.yml; do
       if [ -e "$f" ]; then
         d_rm "$f"
-        [ "$DRY_RUN" -eq 1 ] || ok "已删 ${f#$DH/}"
+        [ "$DRY_RUN" -eq 1 ] || ok "已删 ${f#"$DH"/}"
       fi
     done
   fi
@@ -2619,9 +4000,9 @@ cmd_uninstall() {
              "$HOME_DIR/.local/share/billion-context" "$HOME_DIR/.local/state/billion-context"; do
       if [ -e "$x" ]; then
         d_rm -rf "$x"
-        [ "$DRY_RUN" -eq 1 ] || ok "已删 ${x#$HOME_DIR/}"
+        [ "$DRY_RUN" -eq 1 ] || ok "已删 ${x#"$HOME_DIR"/}"
       else
-        skip "${x#$HOME_DIR/} 不存在（跳过）"
+        skip "${x#"$HOME_DIR"/} 不存在（跳过）"
       fi
     done
   fi
@@ -2852,6 +4233,10 @@ no_opt_guard() {
   echo
   exit 1
 }
+
+# ---- 测试钩子 ------------------------------------------------------------
+# tests/ 用：DSH_PATCH_TEST_SOURCE=1 且是被 source（. 文件）时才提前返回，只加载变量/函数，不执行命令分派
+if [ "${DSH_PATCH_TEST_SOURCE:-0}" = "1" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 # 非 Termux 环境：只读命令放行，会写文件的命令直接拦住（避免写到错误位置）
 if [ "$TERMUX_OK" -eq 0 ]; then
