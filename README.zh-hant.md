@@ -244,7 +244,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 9 | `dsh-terminal-bash`（動態定位） | PTY 啟動失敗（shellPath 預設 `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp 無 android-arm64 原生二進位檔，啟動時回報載入失敗（attachment-local） |
 | 11 | `auth-token`（動態定位） | `dsh web` 自動開啟瀏覽器後停在 authentication required 步驟 |
-| 12 | `node-addon-require-builtin`（JS 備援方案） | 官方未提供 android-arm64 原生建置產物，DeepSeek Harness 啟動報 `No usable native binding found` |
+| 12 | `node-addon-require-builtin`（JS 備援方案）+ `dsh-experimental-inspector`（相容修補） | 官方未提供 android-arm64 原生建置產物，DeepSeek Harness 啟動報 `No usable native binding found`；啟用開發者工具報 `Cannot find module 'internal/modules/esm/loader'` 或 `globalThis.fetch is an accessor and cannot be observed safely` |
 | 13 | `@deepseek-ai/node-addon-system`（本機編譯） | `flock` 無 android-arm64 預先編譯的產物，Agent 每一輪都會回報 `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local`（動態定位） | 附件目錄的 fsync 超出權限範圍，一貼圖就會出現 `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local`（動態定位） | Android 的 f2fs 不允許硬連結，儲存附件時 `link()` 回報 `EACCES`，一貼圖就出現 `Unable to persist attachment.` |
@@ -295,25 +295,24 @@ DSH 底層為 Linux 桌面設計，在 Android 上主要有七類水土不服：
 
 ## 部分問題排解
 
-| 現象 | 處理 |
-| --- | --- |
-| `pkg install` 報 `Unable to locate package` | `pkg update` 或 `termux-change-repo` 更換鏡像站後重新執行 |
-| 卡在 `npm install` | 查看 `~/dsh-install-logs/install-*.log`；若下載緩慢，建議改用較快的鏡像站 |
-| `status` 一直是階段 2 | 查看 `[3]` 中哪幾項為 MISS，單獨重新執行 `patch`，並閱讀 `[FAIL]` 說明 |
-| 終端機面板壞了 | `node-pty` 未編譯成功；先 `pkg install clang make python`，再執行 `bash ~/apply-dsh-patches.sh all`（或 `install` 後再跑 `patch`） |
-| 貼圖後出現 `prompt rejected (session/agent-busy)` | 第 14 項未生效，檢查 `dsh-attachment-local/lib/index.js` 裡是否有 `dsh-android-sync-guard` |
-| 貼圖後出現 `Unable to persist attachment.` | 第 15 項未生效，檢查同一檔案裡是否有 `dsh-android-link-guard` |
-| 報「找不到 Termux 執行環境」 | 你在 Termux 以外的環境執行了寫入檔案類指令；`status` / `help` 仍然可用 |
-| npm 12 下 `node-pty` 重建報 `EALLOWSCRIPTS` | 使用 1.6.2 以上腳本；它會透過 `package.json` 的 `allowScripts` 重建，不再傳 `npm_config_allow_scripts` |
-| 瀏覽器顯示 `forbidden`（403） | 第 16 項沒生效；也可先把含 `?token=` 的連結手動貼到網址列開啟 |
-| CUA 報 `ANDROID_DEVICE_UNAVAILABLE` | 沒有已授權的裝置：在手機上點一次「允許 USB 偵錯」；或用 `adb connect 127.0.0.1:5555` 後再點一次 |
-| CUA 輸入中文報 `ANDROID_IME_UNAVAILABLE` | 安裝 ADBKeyboard 輸入法（`com.android.adbkeyboard/.AdbIME`）：`patch 2` 會從上游下載安裝；只輸入 ASCII 時不需要 |
-| 工作區搜尋 / `glob` 報找不到 `rg` | 第 19 項沒生效，或沒裝 ripgrep（`pkg install ripgrep`） |
-| 文件轉 PDF / 預覽報 `No usable fonts` | 第 20 項沒生效，檢查 `dsh-web-app/cordis.patch.yml` 裡 office-kit 是否帶 `fontDirectories: ['/system/fonts']`，並確認裝了 WASM 引擎與 poppler |
+- `pkg install` 報 `Unable to locate package`：`pkg update` 或 `termux-change-repo` 更換鏡像站後重新執行
+- 卡在 `npm install`：查看 `~/dsh-install-logs/install-*.log`；若下載緩慢，建議改用較快的鏡像站
+- `status` 一直是階段 2：查看 `[3]` 中哪幾項為 MISS，單獨重新執行 `patch`，並閱讀 `[FAIL]` 說明
+- 終端機面板壞了：`node-pty` 未編譯成功；先 `pkg install clang make python`，再執行 `bash ~/apply-dsh-patches.sh all`（或 `install` 後再跑 `patch`）
+- 貼圖後出現 `prompt rejected (session/agent-busy)`：第 14 項未生效，檢查 `dsh-attachment-local/lib/index.js` 裡是否有 `dsh-android-sync-guard`
+- 貼圖後出現 `Unable to persist attachment.`：第 15 項未生效，檢查同一檔案裡是否有 `dsh-android-link-guard`
+- 報「找不到 Termux 執行環境」：你在 Termux 以外的環境執行了寫入檔案類指令；`status` / `help` 仍然可用
+- npm 12 下 `node-pty` 重建報 `EALLOWSCRIPTS`：使用 1.6.2 以上腳本；它會透過 `package.json` 的 `allowScripts` 重建，不再傳 `npm_config_allow_scripts`
+- 瀏覽器顯示 `forbidden`（403）：第 16 項沒生效；也可先把含 `?token=` 的連結手動貼到網址列開啟
+- CUA 報 `ANDROID_DEVICE_UNAVAILABLE`：沒有已授權的裝置：在手機上點一次「允許 USB 偵錯」；或用 `adb connect 127.0.0.1:5555` 後再點一次
+- CUA 輸入中文報 `ANDROID_IME_UNAVAILABLE`：安裝 ADBKeyboard 輸入法（`com.android.adbkeyboard/.AdbIME`）：`patch 2` 會從上游下載安裝；只輸入 ASCII 時不需要
+- 工作區搜尋 / `glob` 報找不到 `rg`：第 19 項沒生效，或沒裝 ripgrep（`pkg install ripgrep`）
+- 文件轉 PDF / 預覽報 `No usable fonts`：第 20 項沒生效，檢查 `dsh-web-app/cordis.patch.yml` 裡 office-kit 是否帶 `fontDirectories: ['/system/fonts']`，並確認裝了 WASM 引擎與 poppler
+- 啟用「開發者工具」（experimental-inspector）報 `Cannot find module 'internal/modules/esm/loader'` 或 `globalThis.fetch is an accessor and cannot be observed safely`：第 12 項沒生效，重新執行 `patch 1`（第 12 項已包含該外掛的 worker 與 fetch 相容修補）
 
 ## 關於本專案
 
-- 為了相容 Android 系統，沙箱後端用 proot 是**路徑級隔離**，不是真正的核心隔離，安全性低於官方 bwrap/Landlock。
+- 為了相容 Android 系統，沙箱後端用 proot 是**路徑級隔離**，不是真正的核心隔離，安全性低於官方 bwrap/Landlock；proot 會忽略 `--ro-bind`，`workspace-write` 不會強制攔截 workspace 外的寫入，請勿將它視為強制存取邊界。
 - 適合在**自己的裝置上跑可信任務**，不要用它執行來歷不明的程式碼。
 - 目前開發者僅在自己的裝置上驗證了可行性，如發現問題，可以向專業人士和人工智慧求助，若發現或解決了問題，歡迎在 issue 中提出。
 - 本人不是專業的開發者，有意維護此修補程式者，請透過 xingyunMC@outlook.com 與我聯絡。

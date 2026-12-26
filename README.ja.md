@@ -244,7 +244,7 @@ bash ~/apply-dsh-patches.sh uninstall --all
 | 9 | `dsh-terminal-bash`（動的検出） | PTY の起動に失敗する（shellPath のデフォルトが `/bin/bash`） |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp には android-arm64 用のネイティブバイナリがなく、起動時に読み込み失敗を報告する（attachment-local） |
 | 11 | `auth-token`（動的検出） | `dsh web` がブラウザを自動で開いた後、authentication required で止まる |
-| 12 | `node-addon-require-builtin`（JS フォールバック） | 公式に android-arm64 のネイティブ成果物がなく、DeepSeek Harness の起動時に `No usable native binding found` が出る |
+| 12 | `node-addon-require-builtin`（JS フォールバック）+ `dsh-experimental-inspector`（互換パッチ） | 公式に android-arm64 のネイティブ成果物がなく、DeepSeek Harness の起動時に `No usable native binding found` が出る。開発者ツールを有効にすると `Cannot find module 'internal/modules/esm/loader'` または `globalThis.fetch is an accessor and cannot be observed safely` が出る |
 | 13 | `@deepseek-ai/node-addon-system`（ローカルコンパイル） | `flock` に android-arm64 のプリビルド成果物がなく、Agent がターンごとに `flock is not supported on android-arm64` を報告する |
 | 14 | `dsh-attachment-local`（動的検出） | 添付ディレクトリの fsync が権限の範囲を超えてしまい、画像を貼っただけで `prompt rejected (session/agent-busy)` が出る |
 | 15 | `dsh-attachment-local`（動的検出） | Android の f2fs はハードリンクを許可しないため、添付の保存時に `link()` が `EACCES` になり、画像を貼ると `Unable to persist attachment.` が出る |
@@ -295,25 +295,24 @@ DSH は基本的に Linux デスクトップ向けに設計されており、And
 
 ## トラブルシューティング
 
-| 症状 | 対処 |
-| --- | --- |
-| `pkg install` が `Unable to locate package` を出す | `pkg update` を実行するか、`termux-change-repo` でリポジトリを変更してから再実行してください |
-| `npm install` で止まる | `~/dsh-install-logs/install-*.log` を確認してください。ダウンロードが遅い場合は、より速いミラーに切り替えてください |
-| `status` がずっとステージ 2 のまま | `[3]` の中でどの項目が MISS かを確認し、`patch` を単独で再実行して `[FAIL]` の説明を読んでください |
-| ターミナルパネルが壊れた | `node-pty` のコンパイルに失敗しています。`pkg install clang make python` を実行してから `bash ~/apply-dsh-patches.sh all`（または `install` 後に `patch`）を実行してください |
-| 画像を貼ると `prompt rejected (session/agent-busy)` が出る | 14 番目の項目が効いていません。`dsh-attachment-local/lib/index.js` に `dsh-android-sync-guard` があるか確認してください |
-| 画像を貼ると `Unable to persist attachment.` が出る | 15 番目の項目が効いていません。同じファイルに `dsh-android-link-guard` があるか確認してください |
-| 「Termux 実行環境が見つかりません」と出る | Termux 以外の場所でファイル書き込み系のコマンドを実行しています。`status` / `help` は引き続き使用できます |
-| npm 12 で `node-pty` の再構築時に `EALLOWSCRIPTS` | 1.6.2 以降を使用してください。`package.json` の `allowScripts` 経由で再構築し、`npm_config_allow_scripts` は渡しません |
-| ブラウザに `forbidden`（403）と表示される | 16 番目の項目が効いていません。あるいは `?token=` を含むリンクをアドレスバーに手動で貼り付けて開いてください |
-| CUA で `ANDROID_DEVICE_UNAVAILABLE` が出る | 認可済みの端末がありません。端末で「USB デバッグを許可」を一度タップするか、`adb connect 127.0.0.1:5555` を実行してからもう一度タップしてください |
-| CUA で中国語を入力すると `ANDROID_IME_UNAVAILABLE` が出る | ADBKeyboard 入力メソッド（`com.android.adbkeyboard/.AdbIME`）をインストールしてください：`patch 2` が上流からダウンロードして入れます。ASCII のみなら不要です |
-| ワークスペース検索 / `glob` が `rg` を見つけられない | 19 番目の項目が効いていないか、ripgrep が未インストールです（`pkg install ripgrep`） |
-| ドキュメントの PDF 変換 / プレビューで `No usable fonts` が出る | 20 番目の項目が効いていません。`dsh-web-app/cordis.patch.yml` の office-kit に `fontDirectories: ['/system/fonts']` があるか、WASM エンジンと poppler が入っているかを確認してください |
+- `pkg install` が `Unable to locate package` を出す：`pkg update` を実行するか、`termux-change-repo` でリポジトリを変更してから再実行してください
+- `npm install` で止まる：`~/dsh-install-logs/install-*.log` を確認してください。ダウンロードが遅い場合は、より速いミラーに切り替えてください
+- `status` がずっとステージ 2 のまま：`[3]` の中でどの項目が MISS かを確認し、`patch` を単独で再実行して `[FAIL]` の説明を読んでください
+- ターミナルパネルが壊れた：`node-pty` のコンパイルに失敗しています。`pkg install clang make python` を実行してから `bash ~/apply-dsh-patches.sh all`（または `install` 後に `patch`）を実行してください
+- 画像を貼ると `prompt rejected (session/agent-busy)` が出る：14 番目の項目が効いていません。`dsh-attachment-local/lib/index.js` に `dsh-android-sync-guard` があるか確認してください
+- 画像を貼ると `Unable to persist attachment.` が出る：15 番目の項目が効いていません。同じファイルに `dsh-android-link-guard` があるか確認してください
+- 「Termux 実行環境が見つかりません」と出る：Termux 以外の場所でファイル書き込み系のコマンドを実行しています。`status` / `help` は引き続き使用できます
+- npm 12 で `node-pty` の再構築時に `EALLOWSCRIPTS`：1.6.2 以降を使用してください。`package.json` の `allowScripts` 経由で再構築し、`npm_config_allow_scripts` は渡しません
+- ブラウザに `forbidden`（403）と表示される：16 番目の項目が効いていません。あるいは `?token=` を含むリンクをアドレスバーに手動で貼り付けて開いてください
+- CUA で `ANDROID_DEVICE_UNAVAILABLE` が出る：認可済みの端末がありません。端末で「USB デバッグを許可」を一度タップするか、`adb connect 127.0.0.1:5555` を実行してからもう一度タップしてください
+- CUA で中国語を入力すると `ANDROID_IME_UNAVAILABLE` が出る：ADBKeyboard 入力メソッド（`com.android.adbkeyboard/.AdbIME`）をインストールしてください：`patch 2` が上流からダウンロードして入れます。ASCII のみなら不要です
+- ワークスペース検索 / `glob` が `rg` を見つけられない：19 番目の項目が効いていないか、ripgrep が未インストールです（`pkg install ripgrep`）
+- ドキュメントの PDF 変換 / プレビューで `No usable fonts` が出る：20 番目の項目が効いていません。`dsh-web-app/cordis.patch.yml` の office-kit に `fontDirectories: ['/system/fonts']` があるか、WASM エンジンと poppler が入っているかを確認してください
+- 「開発者ツール」（experimental-inspector）を有効にすると `Cannot find module 'internal/modules/esm/loader'` または `globalThis.fetch is an accessor and cannot be observed safely` が出る：12 番目の項目が効いていません。`patch 1` を再実行してください（12 番目の項目に当該プラグインの worker と fetch 互換パッチが含まれています）
 
 ## 本プロジェクトについて
 
-- Android システムとの互換性のため、サンドボックスバックエンドに proot を使うのは**パスレベルの隔離**であり、本来のカーネル隔離ではありません。安全性は公式の bwrap/Landlock より低くなります。
+- Android システムとの互換性のため、サンドボックスバックエンドに proot を使うのは**パスレベルの隔離**であり、本来のカーネル隔離ではありません。安全性は公式の bwrap/Landlock より低くなります；proot は `--ro-bind` を無視し、`workspace-write` は workspace 外への書き込みを強制ブロックしません。強制アクセス境界として頼らないでください。
 - **自分の端末で信頼できるタスクを実行する**用途に向いています。出所の不明なコードの実行には使わないでください。
 - 現時点で開発者は自分の端末でのみ実現可能性を検証しています。問題を見つけた場合は、専門家や AI に相談してください。問題を発見または解決したら、issue での報告を歓迎します。
 - プロの開発者ではありません。このパッチを保守する意思のある方は、xingyunMC@outlook.com までご連絡ください。

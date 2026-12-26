@@ -244,7 +244,7 @@ With no arguments, it prints the usage instructions (`help`).
 | 9 | `dsh-terminal-bash` (located dynamically) | PTY fails to start (shellPath defaults to `/bin/bash`) |
 | 10 | `node_modules/@img/sharp-wasm32` | sharp has no android-arm64 native binary, so startup reports a load failure (attachment-local) |
 | 11 | `auth-token` (located dynamically) | After `dsh web` auto-opens the browser, it gets stuck at the "authentication required" step |
-| 12 | `node-addon-require-builtin` (JS fallback) | There is no official android-arm64 native artifact, so DeepSeek Harness fails at startup with `No usable native binding found` |
+| 12 | `node-addon-require-builtin` (JS fallback) + `dsh-experimental-inspector` (compatibility patch) | There is no official android-arm64 native artifact, so DeepSeek Harness fails at startup with `No usable native binding found`; enabling the developer tools fails with `Cannot find module 'internal/modules/esm/loader'` or `globalThis.fetch is an accessor and cannot be observed safely` |
 | 13 | `@deepseek-ai/node-addon-system` (compiled locally) | `flock` has no prebuilt android-arm64 artifact, so every agent turn fails with `flock is not supported on android-arm64` |
 | 14 | `dsh-attachment-local` (located dynamically) | The fsync on the attachment directory goes beyond the permitted scope, so pasting an image immediately fails with `prompt rejected (session/agent-busy)` |
 | 15 | `dsh-attachment-local` (located dynamically) | Android's f2fs does not allow hard links, so saving an attachment fails with `EACCES` from `link()` and pasting an image reports `Unable to persist attachment.` |
@@ -295,25 +295,24 @@ DSH is designed at its core for Linux desktops, and on Android it is mainly inco
 
 ## Troubleshooting
 
-| Symptom | What to do |
-| --- | --- |
-| `pkg install` reports `Unable to locate package` | Run `pkg update` or switch the mirror with `termux-change-repo`, then run it again |
-| It hangs at `npm install` | Check `~/dsh-install-logs/install-*.log`; if downloads are slow, point npm at a faster mirror |
-| `status` stays at stage 2 | Look at which items in `[3]` are MISS, re-run `patch` on its own and read the `[FAIL]` explanation |
-| The terminal panel is broken | `node-pty` was not compiled successfully; run `pkg install clang make python`, then `bash ~/apply-dsh-patches.sh all` (or `install` followed by `patch`) |
-| Pasting an image fails with `prompt rejected (session/agent-busy)` | Item 14 did not take effect; check whether `dsh-attachment-local/lib/index.js` contains `dsh-android-sync-guard` |
-| Pasting an image fails with `Unable to persist attachment.` | Item 15 did not take effect; check whether the same file contains `dsh-android-link-guard` |
-| It reports "Termux runtime environment not found" | You ran a file-writing command outside Termux; `status` / `help` still work |
-| `node-pty` rebuild reports `EALLOWSCRIPTS` on npm 12 | Use 1.6.2 or later; it rebuilds through the `package.json` `allowScripts` field instead of passing `npm_config_allow_scripts` |
-| The browser shows `forbidden` (403) | Item 16 did not take effect; alternatively, paste the link containing `?token=` into the address bar manually |
-| CUA fails with `ANDROID_DEVICE_UNAVAILABLE` | No authorized device: tap "Allow USB debugging" on the phone once, or run `adb connect 127.0.0.1:5555` and tap it again |
-| CUA fails with `ANDROID_IME_UNAVAILABLE` when typing Chinese | Install the ADBKeyboard IME (`com.android.adbkeyboard/.AdbIME`): `patch 2` downloads and installs it from upstream; plain ASCII input does not need it |
-| Workspace search / `glob` cannot find `rg` | Item 19 did not take effect, or ripgrep is missing (`pkg install ripgrep`) |
-| Converting a document to PDF / preview fails with `No usable fonts` | Item 20 did not take effect; check whether office-kit in `dsh-web-app/cordis.patch.yml` carries `fontDirectories: ['/system/fonts']`, and that the WASM engine and poppler are installed |
+- `pkg install` reports `Unable to locate package`: Run `pkg update` or switch the mirror with `termux-change-repo`, then run it again
+- It hangs at `npm install`: Check `~/dsh-install-logs/install-*.log`; if downloads are slow, point npm at a faster mirror
+- `status` stays at stage 2: Look at which items in `[3]` are MISS, re-run `patch` on its own and read the `[FAIL]` explanation
+- The terminal panel is broken: `node-pty` was not compiled successfully; run `pkg install clang make python`, then `bash ~/apply-dsh-patches.sh all` (or `install` followed by `patch`)
+- Pasting an image fails with `prompt rejected (session/agent-busy)`: Item 14 did not take effect; check whether `dsh-attachment-local/lib/index.js` contains `dsh-android-sync-guard`
+- Pasting an image fails with `Unable to persist attachment.`: Item 15 did not take effect; check whether the same file contains `dsh-android-link-guard`
+- It reports "Termux runtime environment not found": You ran a file-writing command outside Termux; `status` / `help` still work
+- `node-pty` rebuild reports `EALLOWSCRIPTS` on npm 12: Use 1.6.2 or later; it rebuilds through the `package.json` `allowScripts` field instead of passing `npm_config_allow_scripts`
+- The browser shows `forbidden` (403): Item 16 did not take effect; alternatively, paste the link containing `?token=` into the address bar manually
+- CUA fails with `ANDROID_DEVICE_UNAVAILABLE`: No authorized device: tap "Allow USB debugging" on the phone once, or run `adb connect 127.0.0.1:5555` and tap it again
+- CUA fails with `ANDROID_IME_UNAVAILABLE` when typing Chinese: Install the ADBKeyboard IME (`com.android.adbkeyboard/.AdbIME`): `patch 2` downloads and installs it from upstream; plain ASCII input does not need it
+- Workspace search / `glob` cannot find `rg`: Item 19 did not take effect, or ripgrep is missing (`pkg install ripgrep`)
+- Converting a document to PDF / preview fails with `No usable fonts`: Item 20 did not take effect; check whether office-kit in `dsh-web-app/cordis.patch.yml` carries `fontDirectories: ['/system/fonts']`, and that the WASM engine and poppler are installed
+- Enabling Developer tools (experimental-inspector) fails with `Cannot find module 'internal/modules/esm/loader'` or `globalThis.fetch is an accessor and cannot be observed safely`: item 12 did not take effect; re-run `patch 1` (item 12 now includes the worker and fetch compatibility patches for that plugin)
 
 ## About this project
 
-- To stay compatible with Android, the sandbox backend uses proot for **path-level isolation**, which is not real kernel isolation and is less secure than the official bwrap/Landlock.
+- To stay compatible with Android, the sandbox backend uses proot for **path-level isolation**, which is not real kernel isolation and is less secure than the official bwrap/Landlock; proot ignores `--ro-bind`, so `workspace-write` does not hard-block writes outside the workspace — do not rely on it as a hard access boundary.
 - It is suitable for **running trusted tasks on your own device**; do not use it to execute code of unknown origin.
 - So far the developer has only verified feasibility on their own device. If you run into problems, you can turn to professionals and AI for help, and once a problem is found or solved, you are welcome to raise it in an issue.
 - I am not a professional developer; if you intend to maintain this patch, please contact me at xingyunMC@outlook.com.
