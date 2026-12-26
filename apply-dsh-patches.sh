@@ -1940,11 +1940,11 @@ args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --) shift; break ;;
-    --ro-bind) shift 3 ;;                       # 整根只读绑定：proot 不需要
+    --ro-bind) shift 3 ;;                       # proot 无只读绑定能力：忽略整根只读（仅做路径映射）
     --bind) src="$2"; dst="$3"; shift 3         # workspace 可写绑定：保留
       [ -e "$src" ] && args+=("-b" "$src:$dst") ;;
     --tmpfs) dst="$2"; shift 2                  # /tmp -> Termux 的 tmp
-      d_mkdir "__PREFIX__/tmp"
+      mkdir -p "__PREFIX__/tmp"
       args+=("-b" "__PREFIX__/tmp:$dst") ;;
     --dev) shift 2 ;;                           # proot 下默认可见
     --proc) shift 2 ;;
@@ -2197,7 +2197,67 @@ EOF_JS
     fail "替换后校验失败，请人工检查 $NA_FILE"
   fi
 fi
-
+# JS 兜底依赖 --expose-internals；有些 Worker 显式传 execArgv: [] 会把这个 flag 丢掉。
+# 目前发现的是 experimental-inspector（开发者工具）：它启用自己的 worker 时报
+# Cannot find module 'internal/modules/esm/loader'。给它启动 worker 的 execArgv 补回该 flag。
+INSP_FILE="$DSH_NM/@deepseek-ai/dsh-experimental-inspector/lib/index.js"
+if [ ! -f "$INSP_FILE" ]; then
+  skip "experimental-inspector 未安装（跳过 worker execArgv 补丁）"
+elif grep -qF 'execArgv: ["--expose-internals"]' "$INSP_FILE"; then
+  ok "experimental-inspector worker 已带 --expose-internals（跳过）"
+elif grep -qF 'execArgv: []' "$INSP_FILE"; then
+  bk_save "$INSP_FILE" 12
+  d_sed 's/execArgv: \[\]/execArgv: ["--expose-internals"]/' "$INSP_FILE"
+  if _dry; then
+    ok "experimental-inspector worker 将补 --expose-internals（模拟）"
+  elif grep -qF 'execArgv: ["--expose-internals"]' "$INSP_FILE"; then
+    ok "experimental-inspector worker 已补 --expose-internals"
+  else
+    fail "experimental-inspector worker execArgv 改写失败，请人工检查 $INSP_FILE"
+  fi
+else
+  warn "experimental-inspector 未找到 execArgv: []（版本可能已变，跳过）"
+fi
+# 某些 Android/Termux 的 Node 上 globalThis.fetch 是 accessor（getter），inspector 的
+# fetch 观察器原先只接受 data property 并直接抛错。这里允许 configurable accessor：
+# 安装时临时以 data property 接管，stop() 时仍按原 descriptor 还原。
+if [ -f "$INSP_FILE" ]; then
+  if grep -qF 'const accessor = descriptor !== void 0 && !("value" in descriptor);' "$INSP_FILE" \
+     && grep -qF 'descriptor.configurable === false' "$INSP_FILE"; then
+    ok "experimental-inspector 已兼容 accessor 型 fetch（跳过）"
+  else
+    bk_save "$INSP_FILE" 12
+    if _dry; then
+      ok "（模拟）将兼容 accessor 型 globalThis.fetch"
+    else
+      INSP_OUT=$(INSP_TARGET="$INSP_FILE" node - <<'INSPFETCHJS'
+const fs = require("fs")
+const p = process.env.INSP_TARGET
+let s = fs.readFileSync(p, "utf8")
+if (s.includes("const accessor = descriptor !== void 0") && s.includes("descriptor.configurable === false")) { console.log("ALREADY"); process.exit(0) }
+const OLD_CHECK = 'if (descriptor !== void 0 && !("value" in descriptor)) throw new Error("inspector: globalThis.fetch is an accessor and cannot be observed safely");'
+const NEW_CHECK = 'if (descriptor !== void 0 && !("value" in descriptor) && descriptor.configurable === false) throw new Error("inspector: globalThis.fetch is an accessor and cannot be observed safely");'
+const OLD_DEF = `\tObject.defineProperty(globalThis, "fetch", descriptor === void 0 ? {\n\t\tvalue: observedFetch,\n\t\twritable: true,\n\t\tconfigurable: true\n\t} : {\n\t\t...descriptor,\n\t\tvalue: observedFetch\n\t});`
+const NEW_DEF = `\tconst accessor = descriptor !== void 0 && !("value" in descriptor);\n\tObject.defineProperty(globalThis, "fetch", descriptor === void 0 || accessor ? {\n\t\tvalue: observedFetch,\n\t\twritable: true,\n\t\tconfigurable: true,\n\t\t...descriptor === void 0 ? {} : { enumerable: descriptor.enumerable }\n\t} : {\n\t\t...descriptor,\n\t\tvalue: observedFetch\n\t});`
+if (!s.includes(OLD_CHECK) || !s.includes(OLD_DEF)) { console.log("NOMATCH"); process.exit(0) }
+if (s.split(OLD_CHECK).length - 1 !== 1 || s.split(OLD_DEF).length - 1 !== 1) { console.log("AMBIG"); process.exit(0) }
+s = s.replace(OLD_CHECK, NEW_CHECK).replace(OLD_DEF, NEW_DEF)
+fs.writeFileSync(p, s)
+console.log("PATCHED")
+INSPFETCHJS
+)
+      if [ "$INSP_OUT" = "PATCHED" ]; then
+        ok "experimental-inspector 已兼容 accessor 型 globalThis.fetch"
+      elif [ "$INSP_OUT" = "ALREADY" ]; then
+        ok "experimental-inspector 已兼容 accessor 型 fetch（跳过）"
+      elif [ "$INSP_OUT" = "NOMATCH" ] || [ "$INSP_OUT" = "AMBIG" ]; then
+        warn "experimental-inspector fetch 观察器代码结构已变（$INSP_OUT，跳过）"
+      else
+        fail "experimental-inspector accessor fetch 补丁失败：$INSP_OUT"
+      fi
+    fi
+  fi
+fi
 # ---------- 13. node-addon-system：flock 的 android-arm64 ----------
 # 官方只发了 darwin / linux 预编译产物，没有 android-arm64。而 dsh-session-persistence-jsonl
 # 用它给每个 session 的 session.lock 加内核级独占锁，缺失会直接让 Agent 每轮运行失败
@@ -2547,7 +2607,8 @@ const CAPABILITIES = Object.freeze({
   systemInput: false,
   methods: Object.freeze([
     'getCapabilities', 'listApps', 'findApps', 'getApp', 'launchApp', 'listWindows',
-    'getState', 'screenshot', 'click', 'scroll', 'setValue', 'pressKey',
+    'getState', 'screenshot', 'click', 'scroll', 'setValue', 'pressKey', 'typeText',
+    'invoke', 'activate', 'show',
   ]),
   appLevelAccessibility: false,
   keyboard: Object.freeze(['window']),
@@ -2821,12 +2882,16 @@ export class AdbAndroid {
       case 'findApps': return this.findApps(params, signal)
       case 'getApp': return this.getApp(params, signal)
       case 'launchApp': return this.launchApp(params, signal)
+      case 'activate': return this.activate(params, signal)
+      case 'show': return this.show(params, signal)
       case 'listWindows': return this.listWindows(params, signal)
       case 'getState': return this.getState(params, signal)
       case 'screenshot': return this.screenshot(params, signal)
       case 'click': return this.click(params, signal)
+      case 'invoke': return this.tapElement(params, signal)
       case 'scroll': return this.scroll(params, signal)
       case 'setValue': return this.setValue(params, signal)
+      case 'typeText': return this.typeText(typeof params.text === 'string' ? params.text : String(params.text ?? ''), signal)
       case 'pressKey': return this.pressKey(params, signal)
       default: throw new AndroidError('UNSUPPORTED_METHOD', `dsh-cua-android 不支持方法：${method}`)
     }
@@ -2843,7 +2908,7 @@ export class AdbAndroid {
   async listApps() {
     const fg = await this.foreground()
     if (!fg.pkg) return []
-    return [{ id: fg.pkg, identity: null, displayName: fg.pkg, isRunning: true }]
+    return [{ id: fg.pkg, identity: null, name: fg.pkg, bundleId: fg.pkg, isRunning: true }]
   }
 
   async findApps(params) {
@@ -2878,8 +2943,7 @@ export class AdbAndroid {
     }
   }
 
-  async launchApp(params, signal) {
-    const pkg = pkgFromHandle(params.appHandle)
+  async bringToFront(pkg, signal) {
     const resolved = await this.sh(`cmd package resolve-activity --brief ${shq(pkg)}`, { timeoutMs: 15000, signal })
     const lines = resolved.stdout.toString('utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
     const component = [...lines].reverse().find((line) => line.includes('/') && !line.startsWith('priority='))
@@ -2887,8 +2951,33 @@ export class AdbAndroid {
     const started = await this.sh(`am start -n ${shq(component)}`, { timeoutMs: 20000, signal })
     const out = started.stdout.toString('utf8') + started.stderr
     if (/Error|Exception/i.test(out)) throw new AndroidError('ANDROID_LAUNCH_FAILED', `启动 ${pkg} 失败：${out.trim().slice(0, 200)}`)
-    await this.waitForForeground(pkg)
-    return { dispatched: true }
+    return await this.waitForForeground(pkg)
+  }
+
+  // launchApp 同时满足两处调用方：app.launch() 要 ActionResult（dispatched），
+  // getApp 的未运行分支要 AppResult（appHandle/name/bundleId/running）。
+  async launchApp(params, signal) {
+    const pkg = pkgFromHandle(params.appHandle)
+    await this.bringToFront(pkg, signal)
+    return {
+      dispatched: true,
+      appHandle: params.appHandle,
+      name: pkg,
+      bundleId: pkg,
+      running: true,
+    }
+  }
+
+  async activate(params, signal) {
+    const pkg = pkgFromHandle(params.appHandle)
+    const foreground = await this.bringToFront(pkg, signal)
+    return { dispatched: true, foregroundChanged: foreground }
+  }
+
+  async show(params, signal) {
+    const pkg = pkgFromHandle(params.appHandle)
+    const foreground = await this.bringToFront(pkg, signal)
+    return { dispatched: true, windowId: `android:0:${pkg}:main`, foregroundChanged: foreground }
   }
 
   async listWindows(params, signal) {
@@ -3003,6 +3092,14 @@ export class AdbAndroid {
     return { dispatched: true }
   }
 
+  // Android 上只有触摸输入，CUA 的 invoke 即点击该元素中心（元素动作归一到一次 tap）。
+  // 注意不能命名为 invoke：类里 async invoke(method, params, signal) 是协议传输入口，会互相覆盖。
+  async tapElement(params, signal) {
+    const point = this.targetPoint(params)
+    await this.tap(point.x, point.y, { signal })
+    return { dispatched: true }
+  }
+
   async scroll(params, signal) {
     const size = await this.displaySize()
     const x = clampInt(params.x, 0, size.width - 1, Math.round(size.width / 2))
@@ -3028,10 +3125,10 @@ export class AdbAndroid {
    * IME receives it over a broadcast instead, temporarily replacing the user's input method.
    */
   async typeText(text, signal) {
-    if (!text) return
+    if (!text) return { dispatched: true }
     if (/^[\x20-\x7E]*$/.test(text)) {
       await this.sh(`input text ${shq(text.replace(/ /g, '%s'))}`, { timeoutMs: 25000, signal })
-      return
+      return { dispatched: true }
     }
     if (!(await this.unicodeImeAvailable())) {
       throw new AndroidError('ANDROID_IME_UNAVAILABLE',
@@ -3043,12 +3140,20 @@ export class AdbAndroid {
       await this.sh(`ime enable ${ADB_IME_ID}`, { timeoutMs: 15000, signal })
       await this.sh(`ime set ${ADB_IME_ID}`, { timeoutMs: 15000, signal })
       await sleep(400)
+      // ime set 的退出码为 0 不代表系统真的切换成功（个别 OEM 会静默忽略），读回默认输入法确认。
+      const active = (await this.sh('settings get secure default_input_method', { timeoutMs: 15000, signal }))
+        .stdout.toString('utf8').trim()
+      if (!active.startsWith('com.android.adbkeyboard/')) {
+        throw new AndroidError('ANDROID_IME_UNAVAILABLE',
+          `未能切换到 ADBKeyboard输入法（当前默认输入法：${active || '未知'}）；请确认 ADBKeyboard已安装且允许被设为输入法`)
+      }
       const encoded = Buffer.from(text, 'utf8').toString('base64')
       await this.sh(`am broadcast -a ADB_INPUT_B64 --es msg ${encoded}`, { timeoutMs: 20000, signal })
       await sleep(200)
     } finally {
-      if (previous) await this.sh(`ime set ${shq(previous)}`, { timeoutMs: 15000 }).catch(() => {})
+      if (previous && previous !== ADB_IME_ID) await this.sh(`ime set ${shq(previous)}`, { timeoutMs: 15000 }).catch(() => {})
     }
+    return { dispatched: true }
   }
 
   async setValue(params, signal) {
@@ -3225,12 +3330,16 @@ import { COMMON_GUIDANCE, PLATFORM_INPUT_NOTES } from '@deepseek-ai/dsh-cua/guid
 
 const PLATFORM_GUIDANCE = [
   'Android (ADB): the accessibility tree comes from UiAutomator and is read at window level.',
+  'On Android the application object has no accessibility tree: const wins = await app.getWindows(); const win = await app.getWindow(wins[0].windowId); const tree = await win.getAccessibilityTree(). Both getWindows() and getWindow() return Promises, so always await them.',
   'Simulated keyboard and pointer input are available at window level only; explicit system input is not offered on Android.',
   'Mouse input is a touch gesture: click taps, scroll swipes; drag and hover are not offered.',
-  'Coordinates are screen pixels of the latest screenshot. The screenshot covers the whole display, and the window bounds equal that display.',
+  'The screenshot covers the whole display and window bounds equal that display in device pixels. The screenshot Image delivered to the model may be downscaled: click() and scroll() coordinates are pixels in that returned Image (0 <= x < image.width, 0 <= y < image.height). When the image size differs from window bounds, scale device-pixel tree bounds by image.width / bounds.width and image.height / bounds.height.',
+  'Absolute pixel coordinates in click() and scroll() require a successful await win.getScreenshot() for that window in the same turn; right after only a tree read use relative: true coordinates instead.',
+  'invoke(elementId) taps the element centre, same as click(elementId). app.activate() brings an already-running app back to the foreground through its launcher Activity.',
+  'cua.getApp(selector) needs a string: pass a string id such as foundApps[0].id or an exact package name, never the whole CuaAppInfo object. There is no global cua.listWindows(); call await app.getWindows() on the App object. findApps matches Android package names only (for example com.android.settings), not localized app labels.',
   'Each application exposes one main window; its windowId is opaque and must be passed back unchanged.',
   'pressKey accepts Android key names such as back, home, enter, tab, escape, space, delete, up, down, left, right, pageup, pagedown, appswitch, search, and single letters or digits.',
-  'Focus a text field (tap or click) before setValue or typeText. Non-ASCII text is delivered through the system clipboard paste.',
+  'Text input: if the tree shows an editable element (EditText), call setValue(elementId, value). If the tree exposes no editable node (some vendor search fields are missing from UiAutomator), click the field or its container to focus it, then call await win.typeText(text) with the full text. typeText supports Chinese by temporarily switching to the ADBKeyboard IME (it restores the previous IME afterwards) and throws ANDROID_IME_UNAVAILABLE when that switch fails; never type pinyin, spell text with pressKey, or tap keys of the on-screen keyboard. paste is not available on this provider.',
   'Read getState before using element ids, and read fresh state after any action that changed the screen.',
 ].join(' ')
 
