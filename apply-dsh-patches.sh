@@ -136,8 +136,9 @@ _cc_ok() {
 _nav_ok() {
   local d="$DSH_NM/@deepseek-ai/dsh-client-connection/lib"
   [ -d "$d" ] || return 1
-  grep -rqF --include='*.js' --exclude='*.bak' \
-       'request.method === "GET" && header(request.headers, "sec-fetch-mode") === "navigate"' \
+  # 0.2.x 里 header 被人为改名成 header$1（打包器别名），所以锚点允许 header$N。
+  grep -rqE --include='*.js' --exclude='*.bak' \
+       'request[.]method === "GET" && header([$][0-9]+)?[(]request[.]headers, "sec-fetch-mode"[)] === "navigate"' \
        "$d" 2>/dev/null
 }
 # Node 版本探针：读取 dsh 自己的 engines.node，用随包的 semver 校验。
@@ -2487,8 +2488,8 @@ if [ ! -d "$NC_ROOT" ]; then
 elif _nav_ok; then
   ok "dsh-client-connection 已打补丁（跳过）"
 else
-  nc_files=$(grep -rlF --include='*.js' --exclude='*.bak' \
-    'if (header(request.headers, "sec-fetch-site") === "cross-site") return false;' \
+  nc_files=$(grep -rlE --include='*.js' --exclude='*.bak' \
+    'if [(]header([$][0-9]+)?[(]request[.]headers, "sec-fetch-site"[)] === "cross-site"[)] return false;' \
     "$NC_ROOT/lib" 2>/dev/null)
   if [ -z "$nc_files" ]; then
     fail "未找到 sec-fetch-site 守卫——dsh 结构可能已变，请人工检查 $NC_ROOT/lib"
@@ -2500,12 +2501,14 @@ else
       NC_OUT=$(NC_F="$f" node - <<'NAVJS'
 const fs = require("fs");
 const p = process.env.NC_F;
-const OLD = 'if (header(request.headers, "sec-fetch-site") === "cross-site") return false;';
-const NEW = 'if (header(request.headers, "sec-fetch-site") === "cross-site" && !(request.method === "GET" && header(request.headers, "sec-fetch-mode") === "navigate" && header(request.headers, "sec-fetch-dest") === "document")) return false;';
+// 0.2.x 里 header 被打包器改名成 header$1，锚点允许 header$N 并沿用同一个名字。
+const OLD = /if [(](header([$][0-9]+)?)[(]request[.]headers, "sec-fetch-site"[)] === "cross-site"[)] return false;/;
 let s = fs.readFileSync(p, "utf8");
-const n = s.split(OLD).length - 1;
-if (n !== 1) { console.log("NOMATCH"); process.exit(0); }
-fs.writeFileSync(p, s.replace(OLD, NEW));
+const m = s.match(OLD);
+if (!m || s.split(m[0]).length - 1 !== 1) { console.log("NOMATCH"); process.exit(0); }
+const h = m[1];
+const NEW = `if (${h}(request.headers, "sec-fetch-site") === "cross-site" && !(request.method === "GET" && ${h}(request.headers, "sec-fetch-mode") === "navigate" && ${h}(request.headers, "sec-fetch-dest") === "document")) return false;`;
+fs.writeFileSync(p, s.replace(OLD, () => NEW));
 console.log("PATCHED");
 NAVJS
 )
@@ -3523,6 +3526,8 @@ log "20/23 补丁 dsh-office-kit (Android 字体目录)"
 OCY="$DSH_NM/@deepseek-ai/dsh-web-app/cordis.patch.yml"
 if [ ! -f "$OCY" ]; then
   skip "dsh-web-app/cordis.patch.yml 未安装（跳过）"
+elif ! grep -q "office-kit" "$OCY" 2>/dev/null; then
+  skip "该版本 dsh-web-app 不含 office-kit（0.2.2 起才有，跳过）"
 elif grep -q "fontDirectories" "$OCY" 2>/dev/null; then
   ok "office-kit 已配置 fontDirectories（跳过）"
 else
@@ -3695,7 +3700,12 @@ check_pkg "attachment-local (android hardlink)" "$DSH_NM/@deepseek-ai/dsh-attach
 check "cua.patch.yml (cua-android)" grep -q "dsh-cua-android" "$CUAY"
 check "dsh-cua-android (provider)" test -f "$DSH_NM/@deepseek-ai/dsh-cua-android/lib/index.js"
 check "ripgrep (android)" grep -q "dsh-android-rg" "$RGJ"
-check "office-kit (android fonts)" grep -q "fontDirectories" "$OCY"
+if [ -d "$DSH_NM/@deepseek-ai/dsh-office-kit" ] && grep -q "office-kit" "$OCY" 2>/dev/null; then
+  check "office-kit (android fonts)" grep -q "fontDirectories" "$OCY"
+else
+  TOTAL=$((TOTAL-1))
+  skip "office-kit (android fonts)（该版本无 office-kit）"
+fi
 check "voice-input (sensevoice off)" grep -q "dsh-android-sensevoice" "$SEY"
 check "sidebar-browser (web 启用)" grep -q "ui-sidebar-browser" "$PATCH_YML"
 check "pwsh (可执行)" test -x "$PREFIX/bin/pwsh"
